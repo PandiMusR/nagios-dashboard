@@ -2,7 +2,7 @@
 
 This is the architecture and test reference. Process and release rules are in [POLICY.md](POLICY.md),
 runtime constraints in [`.cursorrules`](.cursorrules), release commands in [SAFE_RELEASE.md](SAFE_RELEASE.md),
-and the deployed state in [PRODUCTION_BASELINE.md](PRODUCTION_BASELINE.md). See the [README](README.md)
+and the deployed state is recorded outside this repository. See the [README](README.md)
 for setup and the [operator guide](USER_GUIDE.md) for UI workflows.
 
 ---
@@ -178,7 +178,7 @@ each risk level requires.
 
 ## Git workflow
 
-Branch from the current application commit in [PRODUCTION_BASELINE.md](PRODUCTION_BASELINE.md),
+Branch from the current application commit recorded outside this repository,
 using one worktree per change. Held branches are rebased onto the current baseline only when the
 owner resumes them. After a release commits, the released commit is merged to `main` and tagged
 as part of the same authorization. `deploy_from_dev.sh` is retained only as a record and must not be

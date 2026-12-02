@@ -562,7 +562,7 @@ nagiosDashboard/
 ├── POLICY.md                    # Authoritative development and release policy
 ├── AGENTS.md                    # Agent pointer → POLICY.md
 ├── README.md / USER_GUIDE.md / DEVELOPMENT.md / SAFE_RELEASE.md
-├── PRODUCTION_BASELINE.md / ROADMAP.md / QUALITY.md / TOPOLOGY.md
+├── ROADMAP.md / QUALITY.md / TOPOLOGY.md
 │
 ├── services/
 │   ├── config.py                # APP_ROOT, LDAP, paths, stage codes
@@ -600,8 +600,7 @@ Development uses Python 3.12 and an isolated checkout with local configuration. 
 
 Production runs on Alpine/OpenRC and receives code only through the Safe Release Publisher.
 [POLICY.md](POLICY.md) defines risk levels and approvals, [SAFE_RELEASE.md](SAFE_RELEASE.md) has the
-release and recovery commands, and [PRODUCTION_BASELINE.md](PRODUCTION_BASELINE.md) records what is
-installed.
+release and recovery commands. The installed Production record stays outside this repository.
 
 ---
 

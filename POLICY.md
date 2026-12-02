@@ -144,9 +144,9 @@ Every release has one **release package** in protected storage outside Git
 - The recovery identity when the package restores earlier approved content.
 - References to the test evidence.
 
-While Production still runs the schema 11 publisher, a transitional package may also carry
-the schema 13 activation files described in [SAFE_RELEASE.md](SAFE_RELEASE.md). Ordinary
-application releases after activation do not change publisher source.
+Production runs the schema 13 publisher. A recovery package may carry the activation files
+described in [SAFE_RELEASE.md](SAFE_RELEASE.md). Ordinary application releases do not change
+publisher source.
 
 Release steps:
 
@@ -156,9 +156,8 @@ Release steps:
 3. **Approve** once where required (interactive digest confirmation for schema 13).
 4. **Execute** the [Safe Release runbook](SAFE_RELEASE.md#release-runbook): prepare
    prerequisites, hold ingress, publish, verify, recover if needed, then cleanup.
-5. **Record** the journal state, hashes and receipts. Update
-   [PRODUCTION_BASELINE.md](PRODUCTION_BASELINE.md). Publish to GitHub only when the owner
-   explicitly authorized a public-safe publication scope.
+5. **Record** the journal state, hashes and receipts outside this repository. Publish to
+   GitHub only when the owner explicitly authorized a public-safe publication scope.
 
 Production code changes go through the publisher. Direct copies, `deploy_from_dev.sh` and
 manual edits of application files on Production are not allowed. Config, databases and
