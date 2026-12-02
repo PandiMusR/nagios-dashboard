@@ -385,7 +385,8 @@ a { color: var(--accent); }
     color: var(--accent);
 }
 
-.sidebar-menu a.active {
+.sidebar-menu a.active,
+.nagios-directory summary.active {
     background: var(--surface-2);
     color: var(--accent);
     border-left-color: var(--accent);
@@ -402,6 +403,19 @@ a { color: var(--accent); }
 
 .menu-toggle i.arrow { margin-left: auto; transition: transform 0.2s; font-size: var(--text-xs); }
 .menu-toggle.active i.arrow { transform: rotate(90deg); }
+
+.nagios-directory ul { list-style: none; margin: 0; padding: 0; }
+.nagios-directory summary { list-style: none; }
+.nagios-directory summary::-webkit-details-marker { display: none; }
+.nagios-directory summary i.arrow { min-width: 12px; transform: none; }
+.nagios-directory details[open] > summary i.arrow,
+.nagios-directory[open] > summary i.arrow { transform: rotate(90deg); }
+.nagios-servers > li > a,
+.nagios-servers > li > details > summary { padding-left: 28px; }
+.nagios-destinations a { padding-left: 44px; }
+.nagios-server-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sidebar.collapsed .nagios-servers,
+.sidebar.collapsed .nagios-directory summary i.arrow { display: none; }
 
 .page-header {
     background: transparent;
@@ -944,14 +958,19 @@ body .modal-footer {
 
 @media (max-width: 768px) {
     .navbar { padding: 0 var(--space-3); }
+    .nav-group, .navbar-brand { gap: var(--space-2); }
     .navbar-brand { font-size: var(--text-md); }
+    .btn-logout, .user-badge { padding-inline: var(--space-2); }
     .btn-logout span,
     .user-badge span:not(.admin-tag) { display: none; }
-    .sidebar { width: var(--sidebar-collapsed); }
-    .content { margin-left: var(--sidebar-collapsed); padding: var(--space-4); }
-    .content.expanded { margin-left: var(--sidebar-width); }
-    .sidebar-menu a span,
-    .sidebar-menu .menu-toggle span { display: none; }
+    .sidebar, .sidebar.collapsed { display: none; }
+    .sidebar.mobile-open {
+        display: block;
+        width: min(var(--sidebar-width), calc(100vw - 32px));
+        height: calc(100dvh - var(--nav-height));
+        overscroll-behavior: contain;
+    }
+    .content, .content.expanded { margin-left: 0; padding: var(--space-4); }
 }
 
 @media print {

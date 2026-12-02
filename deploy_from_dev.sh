@@ -22,17 +22,17 @@
 # -----------------------------------------------------------------------------
 # CONFIG — edit these before running
 # -----------------------------------------------------------------------------
-DEV_USER="root"
-DEV_HOST="194.233.73.24"                        # ← Public IP of your dev server
-DEV_PORT="21212"                                 # ← Custom SSH port on dev server
-DEV_PATH="/root/apps/nagiosDashboard"
+DEV_USER="${DEV_USER:-}"
+DEV_HOST="${DEV_HOST:-}"
+DEV_PORT="${DEV_PORT:-22}"
+DEV_PATH="${DEV_PATH:-}"
 
 PROD_PATH="/svr/dashboard-nagios"               # ← Production app path (OpenRC service)
 SERVICE_NAME="dashboard-nagios"                 # ← OpenRC service name
 
 # SSH key (optional). Leave empty to use password prompt.
 # Set to key path if you've run ssh-copy-id, e.g. ~/.ssh/id_ed25519
-SSH_KEY=""
+SSH_KEY="${SSH_KEY:-}"
 
 # SSH ControlMaster socket — reuses one connection for all SCP calls
 # so password is only asked ONCE even without a key
@@ -68,8 +68,8 @@ echo -e "${CYAN}============================================${NC}"
 echo ""
 
 # Validate config
-if [ -z "$DEV_HOST" ]; then
-    fail "DEV_HOST is not set. Please edit this script and fill in the dev server IP."
+if [ -z "$DEV_HOST" ] || [ -z "$DEV_USER" ] || [ -z "$DEV_PATH" ]; then
+    fail "Set DEV_HOST, DEV_USER and DEV_PATH for the legacy SCP workflow."
 fi
 
 if [ ! -d "$PROD_PATH" ]; then

@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Monitoring - {{ page|title }}{% endblock %}
 {% block extra_css %}
-<link rel="stylesheet" href="/static/css/monitoring.css?v=20261114-noc15">
+<link rel="stylesheet" href="/static/css/monitoring.css?v=20261127-pagination">
 {% endblock %}
 {% block content %}
 
@@ -75,6 +75,14 @@
             </select>
         </div>
         <div class="filter-group">
+            <label for="filter_status">Status</label>
+            <select id="filter_status" onchange="applyFilters()">
+                <option value="">All Statuses</option>
+                <option value="DOWN">DOWN</option>
+                <option value="UNREACHABLE">UNREACHABLE</option>
+            </select>
+        </div>
+        <div class="filter-group">
             <label for="filter_stage"><i class="fas fa-layer-group"></i> Stage</label>
             <select id="filter_stage" onchange="applyFilters()">
                 <option value="">All Stages</option>
@@ -86,12 +94,14 @@
         </div>
         <div class="filter-group">
             <label for="filter_search"><i class="fas fa-search"></i> Detail</label>
-            <input type="text" id="filter_search" placeholder="Search host, IP, detail..." oninput="applyFilters()">
+            <input type="text" id="filter_search" maxlength="256" placeholder="Search host, IP, detail..." oninput="searchMonitoring()">
         </div>
     </div>
 </div>
 
 <div id="fetchErrorsBanner" class="monitoring-fetch-alert" hidden role="alert"></div>
+<p id="monitoring_load_state" class="monitoring-load-state" role="status"></p>
+<p id="monitoring_alarm_state" class="monitoring-load-state" role="status"></p>
 
 <!-- Hosts Table -->
 <div class="table-section">
@@ -100,19 +110,31 @@
         <button class="btn-batch-ack" onclick="batchStage()"><i class="fas fa-layer-group"></i> Batch Set Stage</button>
         <button class="btn-copy-hosts" onclick="copySelectedHosts()" title="Copy selected host names and durations"><i class="fas fa-copy"></i> Copy Hosts</button>
     </div>
+    <nav class="monitoring-pagination" aria-label="Monitoring pages">
+        <label>Rows per page
+            <select id="page_size" onchange="changePageSize()">
+                <option value="25">25</option>
+                <option value="50" selected>50</option>
+                <option value="100">100</option>
+            </select>
+        </label>
+        <button id="page_prev" class="btn btn-sm btn-secondary" type="button" onclick="changePage(-1)" disabled>Previous</button>
+        <span id="page_range" aria-live="polite"></span>
+        <button id="page_next" class="btn btn-sm btn-secondary" type="button" onclick="changePage(1)" disabled>Next</button>
+    </nav>
     <div class="table-wrap">
         <table class="hosts-table">
             <thead>
                 <tr>
-                    <th class="col-check"><input type="checkbox" id="selectAll" onclick="toggleSelectAll()"></th>
-                    <th onclick="sortTable('container')">Server <span id="sort_container">?</span></th>
-                    <th onclick="sortTable('host_name')">Host <span id="sort_host_name">?</span></th>
-                    <th onclick="sortTable('ip_address')">IP Address</th>
-                    <th onclick="sortTable('status')">Status <span id="sort_status">?</span></th>
-                    <th onclick="sortTable('stage')">Stage <span id="sort_stage">?</span></th>
-                    <th onclick="sortTable('duration_str')">Duration <span id="sort_duration_str">?</span></th>
-                    <th onclick="sortTable('last_check')">Last Check <span id="sort_last_check">?</span></th>
-                    <th onclick="sortTable('status_information')">Detail</th>
+                    <th class="col-check"><input type="checkbox" id="selectAll" aria-label="Select hosts on this page" onclick="toggleSelectAll()"></th>
+                    <th aria-sort="none"><button class="monitoring-sort" type="button" onclick="sortTable('container')">Server <span id="sort_container">↕</span></button></th>
+                    <th aria-sort="none"><button class="monitoring-sort" type="button" onclick="sortTable('host_name')">Host <span id="sort_host_name">↕</span></button></th>
+                    <th aria-sort="none"><button class="monitoring-sort" type="button" onclick="sortTable('ip_address')">IP Address <span id="sort_ip_address">↕</span></button></th>
+                    <th aria-sort="none"><button class="monitoring-sort" type="button" onclick="sortTable('status')">Status <span id="sort_status">↕</span></button></th>
+                    <th aria-sort="none"><button class="monitoring-sort" type="button" onclick="sortTable('stage')">Stage <span id="sort_stage">↕</span></button></th>
+                    <th aria-sort="none"><button class="monitoring-sort" type="button" onclick="sortTable('duration_str')">Duration <span id="sort_duration_str">↕</span></button></th>
+                    <th aria-sort="none"><button class="monitoring-sort" type="button" onclick="sortTable('last_check')">Last Check <span id="sort_last_check">↕</span></button></th>
+                    <th aria-sort="none"><button class="monitoring-sort" type="button" onclick="sortTable('status_information')">Detail <span id="sort_status_information">↕</span></button></th>
                     <th class="col-action">Action</th>
                 </tr>
             </thead>
@@ -271,21 +293,33 @@
 
 <script src="/static/js/monitoring.js?v=20260901"></script>
 <script>
-let refreshInterval;
-let countdownInterval;
-let countdown = 30;
-let configRefreshInterval = 30;
+const monitoringBase = '/monitoring/' + encodeURIComponent({{ page|tojson }});
+const preferences = {{ preferences|tojson }};
+const configRefreshInterval = Math.max(5, Number(preferences.refresh_interval) || 30);
 const VIEW_ONLY_REFRESH_SEC = 5;
-let previousHosts = [];
-let alarmDown = false;
-let alarmUp = false;
-let downSound = null;
-let upSound = null;
-let allHosts = [];
-let currentFilteredHosts = [];
-let sortColumn = '';
-let sortDirection = 'asc';
+const MONITORING_REQUEST_TIMEOUT_MS = 30000;
+const pages = {table: 1, wall: 1};
+let refreshInterval;
+let alarmInterval;
+let searchTimer;
+let countdown = configRefreshInterval;
 let isViewOnlyMode = false;
+let sortColumn = 'last_state_change';
+let sortDirection = 'desc';
+let tableRequest = null;
+let alarmRequest = null;
+let alarmRevision = '';
+let previousAlarms = null;
+let hasTableData = false;
+let hasWallData = false;
+const downSound = preferences.sound_down ? alarmSound(preferences.sound_down) : null;
+const upSound = preferences.sound_up ? alarmSound(preferences.sound_up) : null;
+
+function alarmSound(path) {
+    const sound = new Audio('/alarm-sound/' + encodeURIComponent(String(path).split('/').pop()));
+    sound.preload = 'auto';
+    return sound;
+}
 
 function getActiveRefreshSeconds() {
     return isViewOnlyMode ? VIEW_ONLY_REFRESH_SEC : configRefreshInterval;
@@ -297,238 +331,342 @@ function escapeHtml(value) {
     return div.innerHTML;
 }
 
-function restartDataRefresh() {
-    if (refreshInterval) clearInterval(refreshInterval);
-    refreshInterval = setInterval(loadMonitoringData, getActiveRefreshSeconds() * 1000);
+function escapeAttribute(value) {
+    return escapeHtml(value).replaceAll('"', '&quot;');
 }
 
-function loadMonitoringData() {
-    fetch('/monitoring/{{ page }}/data?_t=' + Date.now(), { cache: 'no-store' })
-        .then(response => response.json())
-        .then(data => {
-            const errors = data.errors || [];
-            showMonitoringFetchErrors(errors);
-            if (errors.length) {
-                previousHosts = [...(data.hosts || [])];
-            } else {
-                detectChanges(data.hosts || []);
-            }
-            allHosts = data.hosts || [];
-            updateServerFilter();
-            applyFilters();
-            document.getElementById('total_down').textContent = data.total_down;
-            paintLastUpdate(new Date().toLocaleTimeString('en-US', {hour12: false}));
+function monitoringQuery(mode) {
+    const params = new URLSearchParams({
+        v: '2',
+        page_size: document.getElementById('page_size').value,
+        page: String(pages[mode]),
+    });
+    if (mode === 'wall') {
+        params.set('stage', 'new');
+        return params;
+    }
+    for (const [key, id] of Object.entries({
+        server: 'filter_server', status: 'filter_status', stage: 'filter_stage',
+        detail: 'filter_detail', keyword: 'filter_search',
+    })) {
+        const value = document.getElementById(id).value.trim();
+        if (value) params.set(key, value);
+    }
+    params.set('sort', sortColumn);
+    params.set('direction', sortDirection);
+    return params;
+}
+
+function setLoadState(mode, text) {
+    document.getElementById(mode === 'wall' ? 'wall_load_state' : 'monitoring_load_state').textContent = text;
+}
+
+function monitoringDeadline(controller) {
+    return setTimeout(() => controller.abort(new DOMException('Monitoring request timed out', 'TimeoutError')),
+        MONITORING_REQUEST_TIMEOUT_MS);
+}
+
+async function loadMonitoringData() {
+    clearTimeout(refreshInterval);
+    tableRequest?.abort();
+    const controller = new AbortController();
+    tableRequest = controller;
+    const deadline = monitoringDeadline(controller);
+    const mode = isViewOnlyMode ? 'wall' : 'table';
+    const alreadyShown = mode === 'wall' ? hasWallData : hasTableData;
+    if (!alreadyShown) setLoadState(mode, 'Loading monitoring data…');
+    try {
+        const response = await fetch(monitoringBase + '/data?' + monitoringQuery(mode),
+            {signal: controller.signal, cache: 'no-store'});
+        if (!response.ok) throw new Error('Monitoring request failed');
+        const data = await response.json();
+        if (tableRequest !== controller || controller.signal.aborted) return;
+        pages[mode] = data.pagination.page;
+        paintPagination(mode, data.pagination);
+        showMonitoringFetchErrors(data.errors);
+        setLoadState(mode, data.incomplete ? 'Data incomplete. Showing the latest available snapshot.' : '');
+        document.getElementById('total_down').textContent = data.total_down;
+        document.getElementById('total_down').title =
+            data.counts.down + ' DOWN · ' + data.counts.unreachable + ' UNREACHABLE';
+        if (mode === 'wall') {
+            hasWallData = true;
+            updateViewOnlyTable(data.hosts, data.counts.new, data.incomplete);
+        } else {
+            hasTableData = true;
+            updateServerFilter(data.servers);
+            document.getElementById('filtered_count').textContent = data.pagination.total_matching;
+            updateTable(data.hosts, data.incomplete);
+        }
+        if (!data.incomplete) paintLastUpdate(new Date().toLocaleTimeString('en-US', {hour12: false}));
+    } catch (error) {
+        if (tableRequest !== controller ||
+            (controller.signal.aborted && controller.signal.reason?.name !== 'TimeoutError')) return;
+        setLoadState(mode, alreadyShown ? 'Refresh failed. Showing the last loaded page.' : 'Monitoring data could not be loaded.');
+    } finally {
+        clearTimeout(deadline);
+        if (tableRequest === controller) {
+            tableRequest = null;
             countdown = getActiveRefreshSeconds();
             paintCountdown();
-            
-            if (isViewOnlyMode) {
-                updateViewOnlyTable();
-            }
-        })
-        .catch(error => {
-            console.error('Error loading data:', error);
-            showMonitoringFetchErrors(['Failed to load monitoring data']);
-            const tbody = document.getElementById('hosts_table');
-            if (tbody) {
-                tbody.innerHTML = '<tr><td colspan="10" class="table-message"><i class="fas fa-exclamation-triangle"></i> Gagal memuat data monitoring <button type="button" class="btn btn-sm btn-secondary" onclick="loadMonitoringData()">Retry</button></td></tr>';
-            }
-        });
+            refreshInterval = setTimeout(loadMonitoringData, countdown * 1000);
+        }
+    }
 }
 
-function updateServerFilter() {
-    const serverFilter = document.getElementById('filter_server');
-    const servers = [...new Set(allHosts.map(h => h.container))];
-    const currentValue = serverFilter.value;
-    
-    serverFilter.innerHTML = '<option value="">All Servers</option>' + 
-        servers.map(s => `<option value="${s}">${s}</option>`).join('');
-    
-    if (servers.includes(currentValue)) {
-        serverFilter.value = currentValue;
-    }
+function updateServerFilter(servers) {
+    const select = document.getElementById('filter_server');
+    const current = select.value;
+    if (Array.from(select.options).slice(1).map(option => option.value).join('\n') === servers.join('\n')) return;
+    select.replaceChildren(new Option('All Servers', ''), ...servers.map(server => new Option(server, server)));
+    if (servers.includes(current)) select.value = current;
+}
+
+function paintPagination(mode, pagination) {
+    const prefix = mode === 'wall' ? 'wall_' : '';
+    const {page, page_size, total_matching, total_pages} = pagination;
+    const first = total_matching ? (page - 1) * page_size + 1 : 0;
+    const last = Math.min(page * page_size, total_matching);
+    document.getElementById(prefix + 'page_range').textContent =
+        total_matching ? first + '–' + last + ' of ' + total_matching : '0 results';
+    document.getElementById(prefix + 'page_prev').disabled = page <= 1;
+    document.getElementById(prefix + 'page_next').disabled = page >= total_pages;
+}
+
+function changePage(step) {
+    const mode = isViewOnlyMode ? 'wall' : 'table';
+    pages[mode] = Math.max(1, pages[mode] + step);
+    loadMonitoringData();
 }
 
 function applyFilters() {
-    const serverFilter = document.getElementById('filter_server').value;
-    const detailFilter = document.getElementById('filter_detail').value;
-    const stageFilter  = document.getElementById('filter_stage').value;
-    const searchFilter = document.getElementById('filter_search').value.toLowerCase().trim();
-
-    let filtered = [...allHosts].filter(host => {
-        if (serverFilter && host.container !== serverFilter) return false;
-        if (stageFilter  && host.stage !== stageFilter)   return false;
-        if (detailFilter) {
-            const detail = host.status_information.toLowerCase();
-            if (detailFilter === 'error' && !detail.includes('error')) return false;
-            if (detailFilter !== 'error' && !detail.includes(detailFilter.toLowerCase())) return false;
-        }
-        if (searchFilter) {
-            const searchable = [
-                host.host_name || '',
-                host.ip_address || '',
-                host.status_information || '',
-                host.stage_note || '',
-                host.container || ''
-            ].join(' ').toLowerCase();
-            if (!searchable.includes(searchFilter)) return false;
-        }
-        return true;
-    });
-
-    document.getElementById('filtered_count').textContent = filtered.length;
-    currentFilteredHosts = filtered;
-    updateTable(filtered);
+    clearTimeout(searchTimer);
+    pages.table = 1;
+    loadMonitoringData();
 }
 
-function sortTable(column) {
-    if (sortColumn === column) {
-        sortDirection = sortDirection === 'asc' ? 'desc' : 'asc';
-    } else {
-        sortColumn = column;
-        sortDirection = 'asc';
-    }
-    
-    document.querySelectorAll('[id^="sort_"]').forEach(el => el.textContent = '?');
-    document.getElementById('sort_' + column).textContent = sortDirection === 'asc' ? '?' : '?';
-    
+function changePageSize() {
+    pages.wall = 1;
     applyFilters();
 }
 
-function detectChanges(newHosts) {
-    const newHostNames = newHosts.map(h => h.host_name);
-    const prevHostNames = previousHosts.map(h => h.host_name);
-    
-    const newDown = newHosts.filter(h => !prevHostNames.includes(h.host_name));
-    if (newDown.length > 0 && previousHosts.length > 0) {
-        newDown.forEach(h => showNotification(h.host_name, 'DOWN'));
+function searchMonitoring() {
+    clearTimeout(refreshInterval);
+    clearTimeout(searchTimer);
+    tableRequest?.abort();
+    tableRequest = null;
+    searchTimer = setTimeout(applyFilters, 250);
+}
+
+function sortTable(column) {
+    sortDirection = sortColumn === column && sortDirection === 'asc' ? 'desc' : 'asc';
+    sortColumn = column;
+    document.querySelectorAll('[id^="sort_"]').forEach(el => {
+        const active = el.id === 'sort_' + column;
+        el.textContent = active ? (sortDirection === 'asc' ? '▲' : '▼') : '↕';
+        el.closest('th').setAttribute('aria-sort', active ?
+            (sortDirection === 'asc' ? 'ascending' : 'descending') : 'none');
+    });
+    applyFilters();
+}
+
+function setAlarmState(text) {
+    for (const id of ['monitoring_alarm_state', 'wall_alarm_state']) {
+        const element = document.getElementById(id);
+        if (element && element.textContent !== text) element.textContent = text;
     }
-    
-    const wentUp = previousHosts.filter(h => !newHostNames.includes(h.host_name));
-    if (wentUp.length > 0) {
-        wentUp.forEach(h => showNotification(h.host_name, 'UP'));
+}
+
+async function pollAlarmState() {
+    if (alarmRequest) return;
+    clearTimeout(alarmInterval);
+    const controller = new AbortController();
+    alarmRequest = controller;
+    const deadline = monitoringDeadline(controller);
+    try {
+        for (let attempt = 0; attempt < 2; attempt++) {
+            let revision = alarmRevision;
+            let offset = 0;
+            let incomplete = false;
+            let changedRevision = false;
+            const hosts = new Map();
+            do {
+                const params = new URLSearchParams({revision, offset: String(offset)});
+                const response = await fetch(monitoringBase + '/alarm-state?' + params,
+                    {signal: controller.signal, cache: 'no-store'});
+                if (response.status === 409 && offset) {
+                    changedRevision = true;
+                    break;
+                }
+                if (!response.ok) throw new Error('Alarm snapshot unavailable');
+                const data = await response.json();
+                if (alarmRequest !== controller || controller.signal.aborted) return;
+                if (data.unchanged) {
+                    setAlarmState(data.incomplete ? 'Alarms paused while monitoring data is incomplete.' : '');
+                    return;
+                }
+                incomplete ||= data.incomplete;
+                revision = data.revision;
+                for (const [server, hostname, name] of data.hosts) {
+                    hosts.set(JSON.stringify([server, hostname]), name);
+                }
+                offset = data.next_offset;
+            } while (offset !== null);
+            if (changedRevision) continue;
+            if (!incomplete && previousAlarms !== null) {
+                notifyChanges(hosts, previousAlarms, 'DOWN', preferences.alarm_down ? downSound : null);
+                notifyChanges(previousAlarms, hosts, 'UP', preferences.alarm_up ? upSound : null);
+            }
+            alarmRevision = revision;
+            previousAlarms = hosts;
+            setAlarmState(incomplete ? 'Alarms paused while monitoring data is incomplete.' : '');
+            return;
+        }
+        throw new Error('Alarm snapshot kept changing');
+    } catch (error) {
+        if (!controller.signal.aborted || controller.signal.reason?.name === 'TimeoutError') {
+            setAlarmState('Alarm refresh unavailable. Retrying automatically.');
+        }
+    } finally {
+        clearTimeout(deadline);
+        if (alarmRequest === controller) {
+            alarmRequest = null;
+            alarmInterval = setTimeout(pollAlarmState, getActiveRefreshSeconds() * 1000);
+        }
     }
-    
-    previousHosts = [...newHosts];
+}
+
+function notifyChanges(source, other, status, sound) {
+    let changed = 0;
+    for (const [key, name] of source) {
+        if (other.has(key)) continue;
+        if (changed < 5) showNotification(name, status);
+        changed++;
+    }
+    if (changed > 5) showNotification((changed - 5) + ' more hosts', status);
+    if (changed && sound) {
+        sound.currentTime = 0;
+        sound.play().catch(error => console.error('Alarm audio failed:', error));
+    }
 }
 
 function showNotification(hostName, status) {
-    const toast = document.getElementById('notificationToast');
     const notification = document.createElement('div');
-    notification.className = `notification-item notification-${status.toLowerCase()}`;
-    notification.innerHTML = `<strong>${hostName}</strong> is <strong>${status}</strong>`;
-    toast.appendChild(notification);
-    
-    if (status === 'DOWN' && alarmDown && downSound) {
-        downSound.currentTime = 0;
-        downSound.play().catch(err => console.error('Audio play error:', err));
-    } else if (status === 'UP' && alarmUp && upSound) {
-        upSound.currentTime = 0;
-        upSound.play().catch(err => console.error('Audio play error:', err));
-    }
-    
-    setTimeout(() => {
-        notification.style.animation = 'slideIn 0.3s ease-out reverse';
-        setTimeout(() => notification.remove(), 300);
-    }, 5000);
+    notification.className = 'notification-item notification-' + status.toLowerCase();
+    const host = document.createElement('strong');
+    host.textContent = hostName;
+    const label = document.createElement('strong');
+    label.textContent = status;
+    notification.append(host, ' · ', label);
+    document.getElementById('notificationToast').append(notification);
+    setTimeout(() => notification.remove(), 5300);
 }
 
-function updateTable(hosts) {
-    const tbody = document.getElementById('hosts_table');
-    if (hosts.length === 0) {
-    tbody.innerHTML = '<tr><td colspan="10" class="table-message"><i class="fas fa-inbox"></i> No hosts with issues found</td></tr>';
-        return;
-    }
-    
-    let sortedHosts = [...hosts];
-    if (sortColumn) {
-        sortedHosts.sort((a, b) => {
-            let aVal = a[sortColumn];
-            let bVal = b[sortColumn];
-            
-            if (sortColumn === 'last_state_change') {
-                aVal = parseInt(aVal);
-                bVal = parseInt(bVal);
+function renderPageRows(tbody, hosts, createRow, formatDuration) {
+    const previous = new Map(Array.from(tbody.rows, row => [row.dataset.key, row]));
+    hosts.forEach((host, index) => {
+        const key = JSON.stringify([host.container, host.hostname]);
+        const {duration_str, ...fields} = host;
+        const signature = JSON.stringify(fields);
+        let row = previous.get(key);
+        if (!row || row.dataset.signature !== signature) {
+            const updated = createRow(host);
+            updated.dataset.key = key;
+            updated.dataset.signature = signature;
+            if (row) {
+                const checked = updated.querySelector('.host-checkbox');
+                if (checked && row.querySelector('.host-checkbox')?.checked) {
+                    checked.checked = true;
+                    updated.classList.add('row-selected');
+                }
+                row.replaceWith(updated);
             }
-            
-            if (aVal < bVal) return sortDirection === 'asc' ? -1 : 1;
-            if (aVal > bVal) return sortDirection === 'asc' ? 1 : -1;
-            return 0;
-        });
+            row = updated;
+        }
+        const duration = row.querySelector('[data-duration]');
+        const value = formatDuration(duration_str);
+        if (duration.textContent !== value) duration.textContent = value;
+        if (tbody.rows[index] !== row) tbody.insertBefore(row, tbody.rows[index] || null);
+    });
+    while (tbody.rows.length > hosts.length) tbody.deleteRow(tbody.rows.length - 1);
+}
+
+function stageBadgeClass(stage) {
+    return (['new', 'cs', 'escalated', 'watchlist', 'resolved'].includes(stage) ? 'stage-' + stage : 'stage-new');
+}
+
+function tableRow(host) {
+    const row = document.createElement('tr');
+    row.className = 'host-row';
+    const statusClass = host.status === 'DOWN' ? 'down' : 'unreachable';
+    const tooltip = (host.stage_updated_by ? 'Updated by ' + host.stage_updated_by : '') +
+        (host.stage_note ? '\n' + host.stage_note : '');
+    const note = host.stage_note ?
+        '<div class="stage-note" title="' + escapeAttribute(host.stage_note) + '">' + escapeHtml(host.stage_note) + '</div>' : '';
+    row.innerHTML = `
+        <td><input type="checkbox" class="host-checkbox" aria-label="Select host"></td>
+        <td>${escapeHtml(host.container)}</td>
+        <td><strong>${escapeHtml(host.host_name)}</strong></td>
+        <td class="cell-ip">${escapeHtml(host.ip_address)}</td>
+        <td><span class="status-badge status-${statusClass}"><i class="fas fa-circle"></i> ${escapeHtml(host.status)}</span></td>
+        <td><span class="stage-badge ${stageBadgeClass(host.stage)}" title="${escapeAttribute(tooltip)}">
+            <i class="stage-dot"></i> ${escapeHtml(host.stage_label)}</span>${note}</td>
+        <td class="num" data-duration></td>
+        <td class="num">${escapeHtml(host.last_check)}</td>
+        <td class="cell-detail">${escapeHtml(host.status_information)}</td>
+        <td><button type="button" class="btn btn-sm btn-primary btn-stage"><i class="fas fa-layer-group"></i> Stage</button></td>`;
+    const checkbox = row.querySelector('.host-checkbox');
+    Object.assign(checkbox.dataset, {host: host.hostname, port: host.port, container: host.container});
+    row.addEventListener('click', event => toggleRowSelect(row, event));
+    row.querySelector('.btn-stage').addEventListener('click', () => {
+        showStageModal(host.hostname, host.container, host.port, host.stage);
+    });
+    return row;
+}
+
+function updateTable(hosts, incomplete) {
+    const tbody = document.getElementById('hosts_table');
+    if (hosts.length) {
+        renderPageRows(tbody, hosts, tableRow, value => value);
+    } else {
+        if (tbody.rows[0]?.dataset.key || tbody.rows.length !== 1) tbody.replaceChildren();
+        const message = tbody.rows[0]?.cells[0] || tbody.insertRow().insertCell();
+        message.colSpan = 10;
+        message.className = 'table-message';
+        message.textContent = incomplete ? 'No matching hosts in the available snapshot.' : 'No hosts match these filters.';
     }
-    
-    tbody.innerHTML = sortedHosts.map(host => {
-        const stageClass = {
-            'new': 'stage-new',
-            'cs': 'stage-cs',
-            'escalated': 'stage-escalated',
-            'watchlist': 'stage-watchlist',
-            'resolved': 'stage-resolved'
-        }[host.stage] || 'stage-new';
-
-        const stageTooltip = host.stage_updated_by ? `Updated by ${host.stage_updated_by}` : '';
-        const latestNote = host.stage_note || '';
-        const noteTitle = latestNote ? escapeHtml(latestNote) : '';
-        const statusClass = host.status === 'DOWN' ? 'down' : 'unreachable';
-
-        return `
-        <tr class="host-row" onclick="toggleRowSelect(this, event)">
-            <td><input type="checkbox" class="host-checkbox" data-host="${host.host_name}" data-port="${host.port}" data-container="${host.container}"></td>
-            <td>${escapeHtml(host.container)}</td>
-            <td><strong>${escapeHtml(host.host_name)}</strong></td>
-            <td class="cell-ip">${escapeHtml(host.ip_address)}</td>
-            <td><span class="status-badge status-${statusClass}"><i class="fas fa-circle"></i> ${escapeHtml(host.status)}</span></td>
-            <td>
-                <span class="stage-badge ${stageClass}" title="${stageTooltip}${noteTitle ? '\n' + noteTitle : ''}"><i class="stage-dot"></i> ${escapeHtml(host.stage_label)}</span>
-                ${latestNote ? `<div class="stage-note" title="${noteTitle}">${escapeHtml(latestNote)}</div>` : ''}
-            </td>
-            <td class="num">${escapeHtml(host.duration_str)}</td>
-            <td class="num">${escapeHtml(host.last_check)}</td>
-            <td class="cell-detail">${escapeHtml(host.status_information)}</td>
-            <td><button type="button" onclick="event.stopPropagation(); showStageModal('${host.host_name}', '${host.container}', '${host.port}', '${host.stage}')" class="btn btn-sm btn-primary btn-stage"><i class="fas fa-layer-group"></i> Stage</button></td>
-        </tr>
-    `}).join('');
+    updateSelectAll();
 }
 
 function startAutoRefresh() {
-    fetch('/monitoring/{{ page }}/config?t=' + Date.now())
-        .then(response => response.json())
-        .then(config => {
-            configRefreshInterval = config.refresh_interval;
-            countdown = config.refresh_interval;
-            alarmDown = config.alarm_down;
-            alarmUp = config.alarm_up;
-            
-            if (config.sound_down) {
-                downSound = new Audio('/alarm-sound/' + config.sound_down.split('/').pop());
-                downSound.preload = 'auto';
-            }
-            if (config.sound_up) {
-                upSound = new Audio('/alarm-sound/' + config.sound_up.split('/').pop());
-                upSound.preload = 'auto';
-            }
-            
-            loadMonitoringData();
-            
-            if (countdownInterval) clearInterval(countdownInterval);
-            restartDataRefresh();
-            countdownInterval = setInterval(() => {
-                countdown--;
-                if (countdown < 0) countdown = getActiveRefreshSeconds();
-                paintCountdown();
-            }, 1000);
-        });
+    loadMonitoringData();
+    pollAlarmState();
+    countdownInterval = setInterval(() => {
+        countdown = Math.max(0, countdown - 1);
+        paintCountdown();
+    }, 1000);
 }
 
-window.addEventListener('load', startAutoRefresh);
+let countdownInterval;
+window.addEventListener('load', startAutoRefresh, {once: true});
 window.addEventListener('beforeunload', () => {
-    if (refreshInterval) clearInterval(refreshInterval);
-    if (countdownInterval) clearInterval(countdownInterval);
+    clearTimeout(refreshInterval);
+    clearTimeout(alarmInterval);
+    clearTimeout(searchTimer);
+    clearInterval(countdownInterval);
+    tableRequest?.abort();
+    alarmRequest?.abort();
+    tableRequest = null;
+    alarmRequest = null;
 });
 
 function toggleSelectAll() {
     const selectAll = document.getElementById('selectAll');
     const checkboxes = document.querySelectorAll('.host-checkbox');
-    checkboxes.forEach(cb => cb.checked = selectAll.checked);
+    checkboxes.forEach(cb => {
+        cb.checked = selectAll.checked;
+        cb.closest('tr').classList.toggle('row-selected', cb.checked);
+    });
+    updateSelectAll();
 }
 
 function copySelectedHosts() {
@@ -882,96 +1020,35 @@ document.addEventListener('DOMContentLoaded', () => {
     });
 });
 
-window.addEventListener('load', startAutoRefresh);
-
 function toggleRowSelect(row, event) {
-    // Don't toggle if clicking the Stage button
-    if (event.target.closest('.btn-stage') || event.target.closest('button')) return;
+    if (event.target.closest('button, input')) return;
 
     const checkbox = row.querySelector('.host-checkbox');
     if (!checkbox) return;
 
     checkbox.checked = !checkbox.checked;
 
-    // Visual highlight
-    if (checkbox.checked) {
-        row.style.background = 'rgba(79, 70, 229, 0.08)';
-        row.classList.add('row-selected');
-    } else {
-        row.style.background = '';
-        row.classList.remove('row-selected');
-    }
+    row.classList.toggle('row-selected', checkbox.checked);
+    updateSelectAll();
 }
 
-// Update row highlights when checkboxes change directly
-document.addEventListener('change', function(e) {
-    if (e.target.classList.contains('host-checkbox')) {
-        const row = e.target.closest('tr');
-        if (row) {
-            if (e.target.checked) {
-                row.style.background = 'rgba(79, 70, 229, 0.08)';
-                row.classList.add('row-selected');
-            } else {
-                row.style.background = '';
-                row.classList.remove('row-selected');
-            }
-        }
+function updateSelectAll() {
+    const boxes = Array.from(document.querySelectorAll('.host-checkbox'));
+    const selected = boxes.filter(box => box.checked).length;
+    const selectAll = document.getElementById('selectAll');
+    selectAll.checked = boxes.length > 0 && selected === boxes.length;
+    selectAll.indeterminate = selected > 0 && selected < boxes.length;
+}
+
+document.addEventListener('change', event => {
+    if (event.target.classList.contains('host-checkbox')) {
+        event.target.closest('tr').classList.toggle('row-selected', event.target.checked);
+        updateSelectAll();
     }
 });
 
 function exportCSV() {
-    const hosts = currentFilteredHosts.length > 0 ? currentFilteredHosts : allHosts;
-    if (hosts.length === 0) {
-        showToast('No data to export', 'warning');
-        return;
-    }
-
-    // CSV header
-    const header = ['Server', 'Host', 'IP Address', 'Status', 'Stage', 'Stage Note', 'Duration', 'Last Check', 'Detail', 'Updated By', 'Updated At'];
-    const rows = hosts.map(h => [
-        h.container || '',
-        h.host_name || '',
-        h.ip_address || '',
-        h.status || '',
-        h.stage_label || '',
-        h.stage_note || '',
-        h.duration_str || '',
-        h.last_check || '',
-        h.status_information || '',
-        h.stage_updated_by || '',
-        h.stage_updated_at || ''
-    ]);
-
-    // Build CSV with BOM for Excel compatibility
-    const csvContent = [header, ...rows].map(row =>
-        row.map(cell => {
-            const str = String(cell);
-            // Escape quotes and wrap in quotes if contains comma, newline, or quote
-            if (str.includes(',') || str.includes('"') || str.includes('\n')) {
-                return '"' + str.replace(/"/g, '""') + '"';
-            }
-            return str;
-        }).join(',')
-    ).join('\n');
-
-    const bom = '\ufeff';
-    const blob = new Blob([bom + csvContent], { type: 'text/csv;charset=utf-8;' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-
-    const now = new Date();
-    const ts = now.getFullYear() +
-        String(now.getMonth() + 1).padStart(2, '0') +
-        String(now.getDate()).padStart(2, '0') + '_' +
-        String(now.getHours()).padStart(2, '0') +
-        String(now.getMinutes()).padStart(2, '0');
-    a.download = `monitoring_{{ page }}_${ts}.csv`;
-
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-    URL.revokeObjectURL(url);
+    window.location.assign(monitoringBase + '/export-csv?' + monitoringQuery('table'));
 }
 
 function paintCountdown() {
@@ -995,6 +1072,7 @@ function toggleViewOnly() {
     const previous = document.getElementById('view-only-table');
     if (previous) previous.remove();
 
+    hasWallData = false;
     const wall = document.createElement('div');
     wall.id = 'view-only-table';
     wall.className = 'wall';
@@ -1012,6 +1090,13 @@ function toggleViewOnly() {
                 <i class="fa-solid fa-xmark" aria-hidden="true"></i> Exit
             </button>
         </div>
+        <p id="wall_load_state" class="monitoring-load-state" role="status"></p>
+        <p id="wall_alarm_state" class="monitoring-load-state" role="status"></p>
+        <nav class="monitoring-pagination" aria-label="Wall pages">
+            <button id="wall_page_prev" class="btn btn-sm btn-secondary" type="button" onclick="changePage(-1)" disabled>Previous</button>
+            <span id="wall_page_range" aria-live="polite"></span>
+            <button id="wall_page_next" class="btn btn-sm btn-secondary" type="button" onclick="changePage(1)" disabled>Next</button>
+        </nav>
         <div class="wall-scroll">
             <div id="wall-empty" class="wall-empty" hidden>
                 <i class="fa-solid fa-circle-check" aria-hidden="true"></i>
@@ -1043,13 +1128,12 @@ function toggleViewOnly() {
         </div>
     `;
     document.body.appendChild(wall);
+    setAlarmState(document.getElementById('monitoring_alarm_state').textContent);
     const last = document.getElementById('last_update');
     if (last && last.textContent) paintLastUpdate(last.textContent);
     countdown = VIEW_ONLY_REFRESH_SEC;
     paintCountdown();
-    restartDataRefresh();
-    loadMonitoringData();
-    updateViewOnlyTable();
+    refreshMonitoringMode();
 }
 
 function exitViewOnly() {
@@ -1060,7 +1144,14 @@ function exitViewOnly() {
     if (viewOnlyTable) viewOnlyTable.remove();
     countdown = configRefreshInterval;
     paintCountdown();
-    restartDataRefresh();
+    refreshMonitoringMode();
+}
+
+function refreshMonitoringMode() {
+    clearTimeout(searchTimer);
+    clearTimeout(alarmInterval);
+    loadMonitoringData();
+    pollAlarmState();
 }
 
 document.addEventListener('keydown', function(event) {
@@ -1077,67 +1168,42 @@ function wallDuration(raw) {
     return match[1] + 'd ' + match[2];
 }
 
-function updateViewOnlyTable() {
+function wallRow(host) {
+    const row = document.createElement('tr');
+    const status = host.status === 'DOWN' ? 'down' : 'unreachable';
+    row.className = 'is-' + status;
+    const note = host.stage_note ? '<div class="stage-note">' + escapeHtml(host.stage_note) + '</div>' : '';
+    row.innerHTML = `
+        <td class="wall-host">${escapeHtml(host.host_name)}</td>
+        <td class="cell-ip"><span class="wall-ip">${escapeHtml(host.ip_address)}</span></td>
+        <td><span class="status-badge status-${status}">${escapeHtml(host.status)}</span></td>
+        <td><span class="stage-badge ${stageBadgeClass(host.stage)}"><i class="stage-dot"></i> ${escapeHtml(host.stage_label)}</span>${note}</td>
+        <td class="num"><span class="wall-duration" data-duration></span></td>
+        <td class="wall-detail"><div class="wall-detail-text">${escapeHtml(host.status_information)}</div></td>`;
+    return row;
+}
+
+function updateViewOnlyTable(hosts, counts, incomplete) {
     const tbody = document.getElementById('view-only-tbody');
-    if (!tbody || !allHosts) return;
-
-    const newHosts = allHosts.filter(h => !h.stage || h.stage === 'new');
-    const downCount = newHosts.filter(h => h.status === 'DOWN').length;
-    const unreachCount = newHosts.length - downCount;
-    const downEl = document.getElementById('wall_down_count');
-    const unreachEl = document.getElementById('wall_unreach_count');
+    for (const [id, count] of [['wall_down_count', counts.down], ['wall_unreach_count', counts.unreachable]]) {
+        const element = document.getElementById(id);
+        element.textContent = count;
+        element.parentElement.classList.toggle('is-zero', count === 0);
+    }
     const empty = document.getElementById('wall-empty');
-    const table = document.getElementById('wall-table');
-    if (downEl) {
-        downEl.textContent = String(downCount);
-        downEl.parentElement.classList.toggle('is-zero', downCount === 0);
-    }
-    if (unreachEl) {
-        unreachEl.textContent = String(unreachCount);
-        unreachEl.parentElement.classList.toggle('is-zero', unreachCount === 0);
-    }
-
-    if (newHosts.length === 0) {
-        tbody.innerHTML = '';
-        if (table) table.hidden = true;
-        if (empty) empty.hidden = false;
-        return;
-    }
-    if (table) table.hidden = false;
-    if (empty) empty.hidden = true;
-
-    const stageClassFor = stage => ({
-        'new': 'stage-new',
-        'cs': 'stage-cs',
-        'escalated': 'stage-escalated',
-        'watchlist': 'stage-watchlist',
-        'resolved': 'stage-resolved'
-    }[stage] || 'stage-new');
-
-    tbody.innerHTML = newHosts.map(host => {
-        const statusClass = host.status === 'DOWN' ? 'down' : 'unreachable';
-        const note = host.stage_note
-            ? `<div class="stage-note">${escapeHtml(host.stage_note)}</div>`
-            : '';
-        return `
-        <tr class="is-${statusClass}">
-            <td class="wall-host">${escapeHtml(host.host_name)}</td>
-            <td class="cell-ip"><span class="wall-ip">${escapeHtml(host.ip_address)}</span></td>
-            <td><span class="status-badge status-${statusClass}">${escapeHtml(host.status)}</span></td>
-            <td><span class="stage-badge ${stageClassFor(host.stage)}"><i class="stage-dot"></i> ${escapeHtml(host.stage_label || '')}</span>${note}</td>
-            <td class="num"><span class="wall-duration">${escapeHtml(wallDuration(host.duration_str))}</span></td>
-            <td class="wall-detail"><div class="wall-detail-text">${escapeHtml(host.status_information || '')}</div></td>
-        </tr>
-        `;
-    }).join('');
+    empty.hidden = hosts.length > 0;
+    empty.querySelector('p').textContent = incomplete ?
+        'No new hosts in the available snapshot.' : 'Tidak ada host baru yang belum ditangani';
+    document.getElementById('wall-table').hidden = !hosts.length;
+    renderPageRows(tbody, hosts, wallRow, wallDuration);
 }
 
 function testAlarmSound() {
     console.log('Testing alarm sound...');
     console.log('downSound:', downSound);
     console.log('upSound:', upSound);
-    console.log('alarmDown:', alarmDown);
-    console.log('alarmUp:', alarmUp);
+    console.log('alarmDown:', preferences.alarm_down);
+    console.log('alarmUp:', preferences.alarm_up);
     
     if (downSound) {
         downSound.play()

@@ -560,8 +560,11 @@ A: Ya, gunakan API endpoint `POST /api/hosts/add` dengan API Key. Lihat **Global
 **Q: Kenapa saya tidak bisa melihat menu tertentu?**
 A: Akses dikontrol oleh permissions. Hubungi admin untuk mengatur permissions di **User Permissions**.
 
-**Q: Bagaimana cara backup semua data?**
-A: Buka **Global Settings → Backup & Restore → Create Backup**. Atau jalankan script `full_backup.sh` di server.
+**Q: Bagaimana cara backup konfigurasi Nagios?**
+A: Buka **Global Settings → Backup & Restore → Create Backup**. Untuk pemulihan sistem, ikuti cakupan dan prosedur backup di [Safe Release](SAFE_RELEASE.md#backup-and-recovery-coverage).
+
+**Q: Bagaimana admin memeriksa kesehatan collector?**
+A: Setelah login sebagai admin, buka `/ops/health`. HTTP 503 menandakan snapshot bermasalah, kedaluwarsa, atau belum tersedia. Detail log ada di [panduan developer](DEVELOPMENT.md#operational-logging-and-health).
 
 **Q: Apakah ada batasan jumlah host yang bisa di-batch?**
 A: Tidak ada batasan teknis, tapi proses mungkin lambat jika > 100 host sekaligus karena container perlu di-restart.

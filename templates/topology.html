@@ -24,11 +24,19 @@
                 <button id="topology-out" type="button" aria-label="Zoom out">−</button>
                 <button id="topology-fit" type="button">Fit</button>
                 <button id="topology-reset" type="button">Reset layout</button>
+                <button id="topology-default-view" type="button">Default view</button>
                 <button id="topology-direction" type="button" aria-pressed="false">Left to right</button>
-                <button id="topology-expand" type="button" aria-pressed="false">Expand</button>
+                <button id="topology-focus" type="button" aria-pressed="true">Dim others</button>
+                <button id="topology-collapse" type="button">Collapse large branches</button>
+                <button id="topology-show-all" type="button">Show every host</button>
+                <button id="topology-expand" type="button" aria-pressed="false">Full screen</button>
             </div>
             <div id="topology-results" class="topology-results" hidden></div>
             <div id="topology-message" role="status" aria-live="polite">Loading topology…</div>
+            <div class="topology-overview">
+                <span id="topology-overview"></span>
+                <span id="topology-hidden-status" class="topology-status" hidden></span>
+            </div>
             <div id="topology-canvas" aria-label="Interactive topology canvas"></div>
             <div class="topology-footer">
                 <span id="topology-snapshot">Loading monitoring snapshot…</span>
@@ -41,10 +49,16 @@
         </section>
         <aside class="topology-details" aria-label="Selected host and connections">
             <h2 id="topology-host">Host details</h2>
-            <p id="topology-host-status">Select a node or find a host.</p>
+            <p id="topology-host-status" class="topology-status">Select a node or find a host.</p>
             <p id="topology-address"></p>
-            <h3>Parents</h3><ul id="topology-parents"></ul>
-            <h3>Children</h3><ul id="topology-children"></ul>
+            <button id="topology-branch" type="button" hidden>Show children</button>
+            <p id="topology-branch-summary" class="topology-status" hidden></p>
+            <h3>Parents <span id="topology-parent-count"></span></h3><ul id="topology-parents"></ul>
+            <h3>Children <span id="topology-child-count"></span></h3>
+            <label id="topology-child-filter" class="topology-child-filter" hidden>Filter children
+                <input id="topology-child-query" type="search" placeholder="Name" autocomplete="off">
+            </label>
+            <ul id="topology-children"></ul>
             <section id="topology-editor" hidden>
                 <h3>Draft connections</h3>
                 <p>Select a child on the map, then add or remove its parents here.</p>

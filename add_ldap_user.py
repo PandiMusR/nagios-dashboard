@@ -1,6 +1,13 @@
 #!/usr/bin/env python3
 import sys
-from ldap3 import Server, Connection, ALL
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from ldap3 import ALL, Connection, Server
+
+from services.config import LDAP_ADMIN_DN, LDAP_SERVER
+from services.ldap_service import read_ldap_admin_password
 
 if len(sys.argv) != 3:
     print('Usage: python3 add_ldap_user.py <username> <password>')
@@ -9,8 +16,8 @@ if len(sys.argv) != 3:
 username = sys.argv[1]
 password = sys.argv[2]
 
-server = Server('172.18.0.4', get_info=ALL)
-conn = Connection(server, 'cn=admin,dc=bnet,dc=id', 'admin', auto_bind=True)
+server = Server(LDAP_SERVER, get_info=ALL)
+conn = Connection(server, LDAP_ADMIN_DN, read_ldap_admin_password(), auto_bind=True)
 
 conn.add('ou=users,dc=bnet,dc=id', 'organizationalUnit')
 conn.add('ou=groups,dc=bnet,dc=id', 'organizationalUnit')

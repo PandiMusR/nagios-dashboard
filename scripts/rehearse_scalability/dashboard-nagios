@@ -1,0 +1,18 @@
+#!/sbin/openrc-run
+
+name="Dashboard Nagios"
+description="Flask Dashboard Nagios Service"
+
+command="/usr/bin/env"
+command_args="APP_PORT=80 /usr/bin/python3 /svr/dashboard-nagios/app.py"
+command_background="yes"
+pidfile="/run/dashboard-nagios.pid"
+directory="/svr/dashboard-nagios"
+
+depend() {
+    need net
+}
+
+start_pre() {
+    /usr/local/sbin/nagios-release-startup-guard || return 1
+}

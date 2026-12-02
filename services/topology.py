@@ -6,14 +6,14 @@ import hashlib
 import os
 import re
 import stat
+import unicodedata
 
 MAX_CONFIG = 4 * 1024 * 1024
 MAX_HOSTS = 5000
 MAX_PARENTS = 64
-HOST_NAME = re.compile(r'[\w][\w .:@/-]{0,127}')
 OBJECT = re.compile(r'define\s+(\w+)\s*\{')
 DIRECTIVE = re.compile(r'([\w-]+)\s+(.+)')
-PARENT_LINE = re.compile(r'(\s*parents[ \t]+)(.*?)([ \t]*(?:;[^\r\n]*)?)(\r?\n)?\Z')
+PARENT_LINE = re.compile(r'(\s*parents\b[ \t]*)(.*?)([ \t]*(?:;[^\r\n]*)?)(\r?\n)?\Z')
 
 
 class TopologyError(ValueError):
@@ -25,7 +25,11 @@ class TopologyConflict(TopologyError):
 
 
 def valid_host(value):
-    return isinstance(value, str) and value == value.strip() and HOST_NAME.fullmatch(value) is not None
+    if not isinstance(value, str) or not value or value != value.strip() or len(value) > 128:
+        return False
+    if any(char in ';\r\n{}' for char in value):
+        return False
+    return all(char == '\t' or char.isprintable() or unicodedata.category(char) == 'Zs' for char in value)
 
 
 def read_config(path):
@@ -75,10 +79,12 @@ def parse_hosts(lines):
         elif code == '}' and kind is not None and opened:
             if kind == 'host' and values.get('register', ('1', 0))[0] != '0':
                 name, name_line = values.get('host_name', ('', 0))
-                if not valid_host(name) or name in hosts:
-                    raise TopologyError('Invalid or duplicate host identity in localhost.cfg.')
+                if not valid_host(name):
+                    raise TopologyError('Host name is empty or contains unsupported characters in localhost.cfg.')
+                if name in hosts:
+                    raise TopologyError('Duplicate host identity in localhost.cfg.')
                 value, parent_line = values.get('parents', ('null', None))
-                parents = [] if value == 'null' else [p.strip() for p in value.split(',')]
+                parents = [] if value in ('null', '') else [p.strip() for p in value.split(',')]
                 if len(parents) > MAX_PARENTS or any(not valid_host(p) for p in parents):
                     raise TopologyError('Unsupported parents directive in localhost.cfg.')
                 indent = re.match(r'[ \t]*', lines[name_line])[0]
@@ -90,6 +96,11 @@ def parse_hosts(lines):
             kind = None
         elif kind == 'host' and opened:
             match = DIRECTIVE.fullmatch(code)
+            if not match and code == 'parents':
+                if 'parents' in values:
+                    raise TopologyError('Ambiguous host directive in localhost.cfg.')
+                values['parents'] = ('', index)
+                continue
             if not match:
                 raise TopologyError('Malformed host definition in localhost.cfg.')
             key, value = match.groups()
@@ -181,6 +192,8 @@ class Topology:
             if not match:
                 raise TopologyError('Cannot safely update this parents directive.')
             prefix, _, suffix, eol = match.groups()
+            if value and not prefix.endswith((' ', '\t')):
+                prefix += ' '
             if value:
                 lines[host.parent_line] = prefix + value + suffix + (eol or '')
             elif ';' in suffix:

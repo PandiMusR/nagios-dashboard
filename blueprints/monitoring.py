@@ -8,13 +8,14 @@ from services.config import (
     MONITORING_CATEGORIES_PATH, MONITORING_SERVER_MAPPINGS_PATH, MONITORING_CONFIG_PATH,
     STAGE_NEW, STAGE_CS, STAGE_RESOLVED, STAGE_LABELS
 )
+from services import monitoring_db
 from services.encryption import decrypt_session_value
 from services.ldap_service import log_activity
 from services.stage_service import (
     get_host_stage, upsert_host_stage, delete_host_stage,
-    list_host_comments, append_host_comment,
+    list_host_comments, append_host_comment, list_host_stages,
 )
-from services.poller_db import container_fetch_errors, list_snapshot_hosts, set_host_acknowledged
+from services.poller_db import monitoring_snapshot, set_host_acknowledged
 from services.stage_history import append_stage_history
 from utils.permissions import check_permission
 
@@ -85,69 +86,86 @@ def get_monitoring_categories() -> list[str]:
     return categories
 
 
+def _has_category_access(page: str) -> bool:
+    return session.get('role') == 'admin' or bool(
+        session.get('permissions', {}).get(f'monitoring_{page}')
+    )
+
+
+def _json_config(path: str) -> dict:
+    try:
+        with open(path) as f:
+            result = json.load(f)
+    except (OSError, UnicodeError, ValueError):
+        return {}
+    return result if isinstance(result, dict) else {}
+
+
+def _category_servers(page: str) -> tuple[str, ...]:
+    servers = _json_config(MONITORING_SERVER_MAPPINGS_PATH).get(page)
+    if not isinstance(servers, list):
+        return ()
+    return tuple(dict.fromkeys(name for name in servers if isinstance(name, str) and name))
+
+
+def _category_options(config: dict, key: str, page: str) -> dict:
+    settings = config.get(key)
+    category = settings.get(page) if isinstance(settings, dict) else None
+    return category if isinstance(category, dict) else {}
+
+
+def _use_service_plugin(page: str) -> bool:
+    config = _json_config(MONITORING_CONFIG_PATH)
+    return bool(_category_options(config, 'category_settings', page).get('use_service_plugin'))
+
+
+def _monitoring_scope(page: str) -> tuple[tuple[str, ...], bool]:
+    permissions = session.get('permissions', {})
+    containers = _category_servers(page)
+    if session.get('role') != 'admin':
+        containers = tuple(name for name in containers if permissions.get(f'nagios_{name}'))
+    return containers, bool(permissions.get('cr_view_only'))
+
+
 @monitoring_bp.route('/monitoring/<page>')
 def monitoring(page: str) -> str | Response:
     """GET /monitoring/<page> — Monitoring page for a given category."""
     if 'username' not in session:
         return redirect('/')
-    if not check_permission('monitoring'):
+    if not check_permission('monitoring') or not _has_category_access(page):
         flash('Access denied. You do not have permission to access this page.', 'error')
         return redirect('/dashboard')
 
+    config = _json_config(MONITORING_CONFIG_PATH)
+    alarm_settings = _category_options(config, 'alarm_settings', page)
+    preferences = {'refresh_interval': config.get('refresh_interval', 30),
+                   **{key: alarm_settings.get(key) for key in ('alarm_down', 'alarm_up', 'sound_down', 'sound_up')}}
+    for key in ('sound_down', 'sound_up'):
+        value = preferences[key]
+        preferences[key] = os.path.basename(value) if isinstance(value, str) else None
     return render_template('monitoring.html', username=session['username'], page=page,
-                         hosts=[], total_down=0,
-                         nagios_servers=get_nagios_servers(), monitoring_categories=get_monitoring_categories())
-
-
-def _container_errors(containers: list[str]) -> list[str]:
-    return container_fetch_errors(containers)
+                           preferences=preferences, hosts=[], total_down=0,
+                           nagios_servers=get_nagios_servers(), monitoring_categories=get_monitoring_categories())
 
 
 def _fetch_monitoring_hosts(page: str) -> tuple[list[dict], list[str]]:
-    """Read monitoring host data for a category from the poller snapshot.
-
-    Returns (hosts, errors). A failed/stale container is reported in errors and
-    is NOT treated as an empty (all-UP) result. Last known hosts are still shown.
-    """
-    server_mappings = {}
-    try:
-        if os.path.exists(MONITORING_SERVER_MAPPINGS_PATH):
-            with open(MONITORING_SERVER_MAPPINGS_PATH) as f:
-                server_mappings = json.load(f)
-    except (json.JSONDecodeError, OSError):
-        pass
-
-    category_servers = server_mappings.get(page, [])
-    if not isinstance(category_servers, list):
-        category_servers = []
-
-    use_service_plugin = False
-    try:
-        if os.path.exists(MONITORING_CONFIG_PATH):
-            with open(MONITORING_CONFIG_PATH) as f:
-                config = json.load(f)
-                use_service_plugin = config.get('category_settings', {}).get(page, {}).get(
-                    'use_service_plugin', False
-                )
-    except (json.JSONDecodeError, OSError):
-        pass
-
-    errors = _container_errors(category_servers)
+    category_servers = list(_category_servers(page))
+    use_service_plugin = _use_service_plugin(page)
+    rows, errors = monitoring_snapshot(category_servers)
+    containers_with_down_hosts = list(dict.fromkeys(row['container'] for row in rows))
+    stages = {
+        (stage['container'], stage['hostname']): stage
+        for stage in list_host_stages(containers=containers_with_down_hosts)
+    }
     all_hosts: list[dict] = []
     now = datetime.now()
 
-    for row in list_snapshot_hosts(category_servers, down_only=True, include_acked=False):
+    for row in rows:
         try:
             hostname = row['hostname']
             container_name = row['container']
             status_code = int(row.get('status_code') or 0)
-            stage_info = get_host_stage(container_name, hostname) or {
-                'stage': STAGE_NEW,
-                'updated_at': '',
-                'updated_by': '',
-                'note': '',
-                'host_up_since': None,
-            }
+            stage_info = stages.get((container_name, hostname), {})
             last_check_ms = int(row.get('last_check_ms') or 0)
             last_state_ms = int(row.get('last_state_change_ms') or 0)
             last_check = datetime.fromtimestamp(last_check_ms / 1000)
@@ -188,6 +206,84 @@ def _fetch_monitoring_hosts(page: str) -> tuple[list[dict], list[str]]:
     return all_hosts, errors
 
 
+def _page_arguments():
+    values = {key: request.args.get(key, '').strip()
+              for key in ('server', 'status', 'stage', 'detail', 'keyword')}
+    if (any(len(value) > 256 for value in values.values())
+            or values['status'] not in ('', 'DOWN', 'UNREACHABLE')
+            or values['stage'] not in ('', *STAGE_LABELS)):
+        raise ValueError('Invalid monitoring filter')
+    sort = request.args.get('sort', 'last_state_change')
+    direction = request.args.get('direction', 'desc')
+    if sort not in monitoring_db.SORT_COLUMNS or direction not in ('asc', 'desc'):
+        raise ValueError('Invalid monitoring sort')
+    return monitoring_db.Filters(**values), sort, direction
+
+
+def _page_row(row, now):
+    stage = row['stage']
+    last_state = row['last_state_change_ms'] or 0
+    return {
+        'hostname': row['hostname'], 'host_name': row['name'], 'container': row['container'],
+        'ip_address': row['address'], 'status': 'DOWN' if row['status_code'] == 4 else 'UNREACHABLE',
+        'last_check': datetime.fromtimestamp((row['last_check_ms'] or 0) / 1000).strftime('%Y-%m-%d %H:%M:%S'),
+        'last_state_change': last_state,
+        'duration_str': str(now - datetime.fromtimestamp(last_state / 1000)).split('.')[0],
+        'status_information': row['detail'], 'port': row['port'] or '',
+        'stage': stage, 'stage_label': STAGE_LABELS.get(stage, STAGE_LABELS[STAGE_NEW]),
+        'stage_updated_by': row['stage_updated_by'] or '', 'stage_updated_at': row['stage_updated_at'] or '',
+        'stage_note': row['note'],
+    }
+
+
+def _monitoring_page_data(category: str):
+    if not _has_category_access(category):
+        return jsonify({'error': 'Access denied'}), 403
+    try:
+        filters, sort, direction = _page_arguments()
+        page = int(request.args.get('page', '1'))
+        size = int(request.args.get('page_size', monitoring_db.DEFAULT_PAGE_SIZE))
+        if not 1 <= page <= 2**31 - 1 or not 1 <= size <= monitoring_db.MAX_PAGE_SIZE:
+            raise ValueError('Invalid monitoring page or page size')
+    except ValueError as exc:
+        return jsonify({'error': str(exc)}), 400
+    try:
+        containers, cr_only = _monitoring_scope(category)
+        rows, result = monitoring_db.read_page(
+            containers, cr_only, _use_service_plugin(category), filters, page, size, sort, direction,
+        )
+        now = datetime.now()
+        result['hosts'] = [_page_row(row, now) for row in rows]
+        return jsonify(result)
+    except Exception:
+        logger.exception('Monitoring page data failed for category %s', category)
+        return jsonify({'error': 'Failed to load monitoring data', 'incomplete': True}), 503
+
+
+@monitoring_bp.route('/monitoring/<page>/alarm-state')
+def monitoring_alarm_state(page: str):
+    if 'username' not in session:
+        return jsonify({'error': 'Unauthorized'}), 401
+    if not check_permission('monitoring') or not _has_category_access(page):
+        return jsonify({'error': 'Access denied'}), 403
+    revision = request.args.get('revision', '')
+    try:
+        offset = int(request.args.get('offset', '0'))
+        if (not 0 <= offset <= 2**31 - 1 or offset % monitoring_db.ALARM_PAGE_SIZE
+                or (offset and not revision) or len(revision) > 64):
+            raise ValueError
+    except ValueError:
+        return jsonify({'error': 'Invalid alarm offset or revision'}), 400
+    try:
+        state = monitoring_db.read_alarms(*_monitoring_scope(page), revision, offset)
+    except Exception:
+        logger.exception('Monitoring alarm state failed for category %s', page)
+        return jsonify({'error': 'Failed to load alarm state'}), 503
+    if state is None:
+        return jsonify({'error': 'Alarm snapshot changed'}), 409
+    return jsonify(state)
+
+
 @monitoring_bp.route('/monitoring/<page>/data')
 def monitoring_data(page: str) -> Response | tuple[Response, int]:
     """GET /monitoring/<page>/data — JSON monitoring data for a category."""
@@ -195,6 +291,9 @@ def monitoring_data(page: str) -> Response | tuple[Response, int]:
         return jsonify({'error': 'Unauthorized'}), 401
     if not check_permission('monitoring'):
         return jsonify({'error': 'Access denied'}), 403
+
+    if request.args.get('v') == '2':
+        return _monitoring_page_data(page)
 
     try:
         all_hosts, errors = _fetch_monitoring_hosts(page)
@@ -222,6 +321,24 @@ def export_monitoring_csv(page: str) -> Response | tuple[Response, int]:
     if not check_permission('monitoring'):
         return jsonify({'error': 'Access denied'}), 403
 
+    if request.args.get('v') == '2':
+        if not _has_category_access(page):
+            return jsonify({'error': 'Access denied'}), 403
+        try:
+            filters, sort, direction = _page_arguments()
+        except ValueError as exc:
+            return jsonify({'error': str(exc)}), 400
+        try:
+            containers, cr_only = _monitoring_scope(page)
+            with monitoring_db.export_rows(
+                containers, cr_only, _use_service_plugin(page), filters, sort, direction,
+            ) as rows:
+                now = datetime.now()
+                return _csv_response(page, (_page_row(row, now) for row in rows))
+        except Exception:
+            logger.exception('Monitoring CSV failed for category %s', page)
+            return jsonify({'error': 'Failed to export monitoring data'}), 503
+
     try:
         hosts, _errors = _fetch_monitoring_hosts(page)
     except Exception:
@@ -244,7 +361,10 @@ def export_monitoring_csv(page: str) -> Response | tuple[Response, int]:
                  or keyword_filter in h.get('status_information', '').lower()
                  or keyword_filter in h.get('ip_address', '').lower()]
 
-    # Generate CSV
+    return _csv_response(page, hosts)
+
+
+def _csv_response(page, hosts):
     output = io.StringIO()
     writer = csv.writer(output)
 
@@ -439,9 +559,9 @@ def set_stage() -> Response | tuple[Response, int]:
         except Exception as e:
             return jsonify({'error': f'Nagios ACK error: {str(e)}'}), 500
 
+        set_host_acknowledged(container, host_name, True)
         _append_stage_comment(container, host_name, username, timestamp, stage, comment)
         delete_host_stage(container, host_name)
-        set_host_acknowledged(container, host_name, True)
         append_stage_history(host_name, container, old_stage, stage, username, comment)
         log_activity('Stage Resolved + ACK', f'Host {host_name} on {container} resolved and acknowledged. Comment: {comment}')
         return jsonify({'success': True, 'action': 'resolved_and_acked'})
@@ -520,9 +640,9 @@ def batch_set_stage() -> Response | tuple[Response, int]:
                 }
                 resp = requests.post(cmd_url, data=ack_data, headers={'Authorization': auth_header}, timeout=5)
                 if resp.status_code == 200:
+                    set_host_acknowledged(container, host_name, True)
                     _append_stage_comment(container, host_name, username, now.isoformat(), stage, note)
                     delete_host_stage(container, host_name)
-                    set_host_acknowledged(container, host_name, True)
                     history_entries.append((host_name, container, old_stage, stage, username, note))
                     success_count += 1
                 else:

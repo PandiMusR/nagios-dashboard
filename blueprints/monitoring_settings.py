@@ -1,14 +1,21 @@
 from __future__ import annotations
 
-from flask import Blueprint, render_template, request, redirect, session, jsonify, flash, send_file, Response
+from flask import Blueprint, render_template, request, redirect, session, jsonify, flash, send_file, Response, url_for
 import os, json, re
+from subprocess import SubprocessError
 
 from services.config import APP_ROOT, MONITORING_CATEGORIES_PATH, MONITORING_SERVER_MAPPINGS_PATH, MONITORING_CONFIG_PATH
 from services.ldap_service import log_activity
+from services import navigation_visibility
 from services.shared_helpers import get_nagios_servers, get_monitoring_categories
 from utils.permissions import check_permission
 
 monitoring_settings_bp = Blueprint('monitoring_settings', __name__)
+
+
+@monitoring_settings_bp.app_context_processor
+def inject_navigation_visibility():
+    return {'navigation_visibility': navigation_visibility.load_visibility() if 'username' in session else {}}
 
 
 @monitoring_settings_bp.route('/monitoring-settings')
@@ -43,12 +50,63 @@ def monitoring_settings() -> str | Response:
     
     # Get all nagios servers
     nagios_servers_list = get_nagios_servers()
+    navigation_servers = []
+    navigation_unavailable = False
+    if session.get('role') == 'admin':
+        try:
+            navigation_servers = navigation_visibility.configured_servers()
+        except (OSError, SubprocessError):
+            navigation_unavailable = True
     
     return render_template('monitoring_settings.html', username=session['username'], 
                          categories=categories, server_mappings=server_mappings,
                          nagios_servers_list=nagios_servers_list,
+                         navigation_servers=navigation_servers, navigation_unavailable=navigation_unavailable,
                          monitoring_config=monitoring_config,
-                         nagios_servers=get_nagios_servers(), monitoring_categories=get_monitoring_categories())
+                         nagios_servers=nagios_servers_list, monitoring_categories=categories)
+
+
+@monitoring_settings_bp.post('/monitoring-settings/navigation-visibility')
+def update_navigation_visibility():
+    if not session.get('username'):
+        return jsonify(error='Unauthorized'), 401
+    if session.get('role') != 'admin':
+        return jsonify(error='Access denied'), 403
+
+    back = url_for('monitoring_settings.monitoring_settings')
+    try:
+        servers = navigation_visibility.configured_servers()
+    except (OSError, SubprocessError):
+        flash('Could not load the server list. Try again before saving navigation settings.', 'error')
+        return redirect(back)
+
+    form = request.form
+    submitted = form.getlist('servers')
+    field_names = {f'visibility:{server}' for server in servers}
+    if (not servers or len(submitted) != len(servers) or set(submitted) != set(servers)
+            or form.keys() - (field_names | {'csrf_token', 'servers'})):
+        flash('The server list changed or was invalid. Review the current list and try again.', 'error')
+        return redirect(back)
+
+    settings = {}
+    for server in servers:
+        values = form.getlist(f'visibility:{server}')
+        if not values:
+            flash(f'Select at least one view for {server}.', 'error')
+            return redirect(back)
+        if len(values) != len(set(values)) or any(value not in ('nagios', 'topology') for value in values):
+            flash('Invalid navigation visibility selection.', 'error')
+            return redirect(back)
+        settings[server] = 'both' if len(values) == 2 else values[0]
+
+    try:
+        navigation_visibility.save_visibility(settings)
+    except OSError:
+        flash('Could not save navigation visibility. Try again or contact an administrator.', 'error')
+    else:
+        log_activity('Update Navigation Visibility', f'Updated sidebar preferences for {len(settings)} server(s)')
+        flash('Navigation visibility saved.', 'success')
+    return redirect(back)
 
 
 @monitoring_settings_bp.route('/monitoring-settings/edit-category', methods=['POST'])

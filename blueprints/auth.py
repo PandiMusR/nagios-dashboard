@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from flask import Blueprint, Response, render_template, request, redirect, session, jsonify, flash
 import logging
+from hmac import digest
 
 from services.config import LDAP_SERVER, LDAP_BASE_DN
 from services.encryption import encrypt_session_value
@@ -11,6 +12,15 @@ from services.shared_helpers import get_nagios_servers as _get_nagios_servers, g
 from utils.permissions import load_user_permissions
 
 auth_bp = Blueprint('auth', __name__)
+
+
+@auth_bp.record_once
+def set_session_signing_key(state) -> None:
+    """Fence pre-remediation sessions while leaving the Fernet key in use."""
+    key = state.app.secret_key
+    if isinstance(key, str):
+        key = key.encode('utf-8')
+    state.app.secret_key = digest(key, b'nagios-dashboard/session-signing/v2', 'sha256')
 
 
 @auth_bp.route('/health')
@@ -262,25 +272,39 @@ def stage_history_page() -> str | Response:
     if 'username' not in session:
         return redirect('/')
 
-    from services.stage_history import read_stage_history
     from services.config import STAGE_LABELS
-
-    host = request.args.get('host', '').strip() or None
-    container = request.args.get('container', '').strip() or None
-    start_date = request.args.get('start_date', '').strip() or None
-    end_date = request.args.get('end_date', '').strip() or None
-    limit = request.args.get('limit', '100').strip()
-    try:
-        limit = int(limit)
-    except ValueError:
-        limit = 100
-
-    entries = read_stage_history(
-        host=host, container=container, limit=limit,
-        start_date=start_date, end_date=end_date,
+    from services.stage_history_report import (
+        EVENT_SOURCES, REPORT_SLOTS, HistoryReportBusy, normalize_limit, read_stage_history_report,
     )
-    return render_template('stage_history.html', entries=entries, limit=limit, stage_labels=STAGE_LABELS,
-                         nagios_servers=_get_nagios_servers(), monitoring_categories=_get_monitoring_categories())
+
+    filters = {
+        field: request.args.get(field, '').strip() or None
+        for field in ('host', 'container', 'start_date', 'end_date')
+    }
+    filters['limit'] = normalize_limit(request.args.get('limit'))
+    event_source = request.args.get('event_source', 'all')
+    if event_source not in EVENT_SOURCES:
+        event_source = 'all'
+
+    context = {
+        'filters': filters,
+        'event_source': event_source,
+        'event_sources': EVENT_SOURCES,
+        'stage_labels': STAGE_LABELS,
+        'nagios_servers': _get_nagios_servers(),
+        'monitoring_categories': _get_monitoring_categories(),
+    }
+    if REPORT_SLOTS.acquire(blocking=False):
+        try:
+            scope = session['username'], session.get('role')
+            entries, counts = read_stage_history_report(event_source=event_source, scope=scope, **filters)
+            return render_template('stage_history.html', entries=entries, counts=counts, **context)
+        except HistoryReportBusy:
+            pass
+        finally:
+            REPORT_SLOTS.release()
+    return Response(render_template('stage_history.html', busy=True, **context), status=503,
+                    headers={'Cache-Control': 'no-store'})
 
 
 @auth_bp.route('/activity-logs')

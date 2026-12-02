@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
@@ -12,31 +13,34 @@ _FILE_MONTH_RE = re.compile(r'stage_history_(\d{4})_(\d{2})\.jsonl$')
 
 
 def append_stage_history(host: str, container: str, from_stage: str, to_stage: str, user: str, note: str = '') -> None:
-    """Append a stage change entry to the monthly JSONL file.
+    append_stage_histories([(host, container, from_stage, to_stage, user, note)])
 
-    Args:
-        host: Hostname.
-        container: Nagios container name.
-        from_stage: Previous stage (e.g., 'new').
-        to_stage: New stage (e.g., 'cs').
-        user: Username who made the change (or 'system (auto-reset)').
-        note: Optional note/comment.
-    """
+
+def append_stage_histories(entries: list[tuple[str, str, str, str, str, str]]) -> None:
+    if not entries:
+        return
     try:
         os.makedirs(HISTORY_DIR, exist_ok=True)
-        now = datetime.now()
-        entry = {
-            'ts': now.isoformat(),
-            'host': host,
-            'container': container,
-            'from': from_stage,
-            'to': to_stage,
-            'user': user,
-            'note': note,
-        }
-        filepath = f'{HISTORY_DIR}/stage_history_{now.strftime("%Y_%m")}.jsonl'
-        with open(filepath, 'a') as f:
-            f.write(json.dumps(entry, ensure_ascii=False) + '\n')
+        files = {}
+        for host, container, from_stage, to_stage, user, note in entries:
+            now = datetime.now()
+            filename = f'stage_history_{now.strftime("%Y_%m")}.jsonl'
+            files.setdefault(filename, []).append(
+                json.dumps({'ts': now.isoformat(), 'host': host, 'container': container,
+                            'from': from_stage, 'to': to_stage, 'user': user, 'note': note},
+                           ensure_ascii=False) + '\n'
+            )
+        for filename, lines in files.items():
+            with open(os.path.join(HISTORY_DIR, filename), 'a') as f:
+                fcntl.flock(f, fcntl.LOCK_EX)
+                f.writelines(lines)
+                f.flush()
+                os.fsync(f.fileno())
+        directory = os.open(HISTORY_DIR, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
     except (OSError, ValueError) as e:
         print(f'[StageHistory] Failed to write: {e}')
 
