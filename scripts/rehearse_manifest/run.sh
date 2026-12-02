@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 REPO="$(git -C "$(dirname "$0")" rev-parse --show-toplevel)"
-ARTIFACTS="${ARTIFACTS:-/root/apps/nagiosDashboard-release-artifacts/phase-stage-history-recovery}"
+: "${ARTIFACTS:?Set ARTIFACTS to the schema 11 recovery package directory}"
 EVIDENCE="${1:-$(mktemp -d /tmp/rehearse-manifest.XXXXXX)}"
 LEGACY_REF="${LEGACY_REF:-14d79d44}"
 RUNTIME_REF="${RUNTIME_REF:-7d05e0f5ccb17ea5c77a6d2a60ffb1428c950a60}"
