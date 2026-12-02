@@ -102,7 +102,7 @@ Each Nagios server is a Docker container. Host config lives at `/svr/<container_
 
 - **Python** 3.12+
 - **Docker** (running, with access to `docker` CLI)
-- **OpenLDAP** Docker container (`osixia/openldap`) — auto-created on first run
+- **OpenLDAP** Docker container provisioned and started by the operator
 - **Production:** Alpine Linux + OpenRC (not systemd), ~2 GB RAM LXC
 
 ### Python Dependencies
@@ -135,7 +135,12 @@ cd ..
 
 ## First-Time Setup
 
-On first launch, if no users exist in LDAP, the app redirects to `/setup` automatically.
+Provision and start the LDAP directory before launching the Dashboard. Set
+`LDAP_ADMIN_PASSWORD_FILE` to an absolute path outside the checkout. Use a generated
+credential in a regular 0600 file owned by the Dashboard service account. Pass only the
+file path through the service environment. Dashboard startup verifies an administrator
+bind and does not create a directory. The existing `/setup` flow creates the first
+Dashboard user in an empty directory.
 
 1. Open the app in your browser
 2. You'll be redirected to the **Setup** page
@@ -308,7 +313,7 @@ Each user has a permission set stored in `config/user_permissions.json`. Admins 
 
 - **Domain settings** — base domain for proxy URLs
 - **Nextcloud** — configure WebDAV share for backup uploads
-- **Backup & Restore** — full config backup as `.tar.gz`, upload/download/restore
+- **Backup & Restore** — archive running servers’ `localhost.cfg` files, upload, download, and restore
 - **Uptime Kuma** — URL, username, password, enable/disable
 - **API Key** — generate/copy API key for external integrations
 - **Activity Logs** — not embedded here; use **Audit → Activity Logs** (`/activity-logs`). Global Settings only links out to that page.
@@ -483,7 +488,7 @@ All runtime config files live in `config/` (not versioned):
 | `activity_log.txt` | Legacy activity log (pre-rotation, still readable) |
 | `activity_logs/` | Monthly activity logs (`activity_log_YYYY_MM.txt`, kept forever) |
 | `stage_history/` | Monthly stage history (`stage_history_YYYY_MM.jsonl`, kept forever) |
-| `backups/` | Config backup archives (auto-cleanup: keep latest 3) |
+| `backups/` | Nagios configuration and operator backup archives |
 
 ---
 
@@ -525,7 +530,7 @@ User LDAP passwords are encrypted in the Flask session using Fernet (AES-128-CBC
 All credential files (`user_passwords.json`, `nagios_creds_*.json`) are encrypted with Fernet. Encrypted values are prefixed with `__ENC__` to distinguish from legacy plaintext. The migration script `migrate_encrypt_creds.py` handles encryption of existing plaintext files (idempotent, auto-backup before encrypting).
 
 ### LDAP Admin Password
-The LDAP admin password is read from the `LDAP_ADMIN_PASSWORD` environment variable. The app exits with a clear error message if not set (see `services/config.py` → `_require_env()`).
+The LDAP administrator credential is read from the file named by `LDAP_ADMIN_PASSWORD_FILE`. The file must be a regular 0600 file owned by the Dashboard service account and contain one credential of at least 16 characters. Startup exits if the file or the administrator bind is not usable.
 
 ### CSRF Protection
 All form submissions and AJAX POST requests are protected with Flask-WTF CSRF tokens. Four blueprints are exempt: `api` (API key auth), `auth` (login/setup — no session), `monitoring` (AJAX stage management), `nagios_proxy` (reverse proxy). The CSRF token is injected via a `<meta>` tag in the page head for JavaScript access, and via hidden `<input>` fields inside forms. Token time limit is disabled (`WTF_CSRF_TIME_LIMIT = None`) for this internal dashboard.
@@ -550,11 +555,14 @@ nagiosDashboard/
 ├── start_proxy.sh / start_proxy_daemon.py  # Control nagios-proxy OpenRC / multiplexer
 ├── migrate_encrypt_creds.py     # Idempotent: encrypt plaintext creds JSON
 ├── migrate_stages_to_db.py      # One-off: host_stages.json → host_stages.db
-├── deploy_from_dev.sh           # Production deployment (SCP from dev)
+├── deploy_from_dev.sh           # Record only — never used against Production
 ├── requirements.txt
-├── .cursorrules                 # Persistent AI session directives
-├── README.md / USER_GUIDE.md / DEVELOPMENT.md
-│   └── AGENTS.md            # pointer → DEVELOPMENT.md (.cursorrules)
+├── release_tools/               # Safe Release Publisher (installed copy: phase_s3/)
+├── .cursorrules                 # Runtime constraints (not waivable)
+├── POLICY.md                    # Authoritative development and release policy
+├── AGENTS.md                    # Agent pointer → POLICY.md
+├── README.md / USER_GUIDE.md / DEVELOPMENT.md / SAFE_RELEASE.md
+├── PRODUCTION_BASELINE.md / ROADMAP.md / QUALITY.md / TOPOLOGY.md
 │
 ├── services/
 │   ├── config.py                # APP_ROOT, LDAP, paths, stage codes
@@ -585,74 +593,15 @@ nagiosDashboard/
 
 ## Development
 
-### Project Layout
-
-- **Dev server:** `/root/apps/nagiosDashboard/` (VPS, SSH port 21212)
-- **Prod server:** `/svr/dashboard-nagios/` (Alpine Linux, OpenRC)
-- **Git:** `git@github.com:PandiMusR/nagios-dashboard.git` (branch: `main`)
-
-### Making Changes
-
-1. Edit files on the dev server
-2. Test locally: `python app.py` (Dev default port 5000 via `APP_PORT`)
-3. Commit, then deploy from Prod: `./deploy_from_dev.sh`
-
-Developer architecture, backlog, and conventions: **`DEVELOPMENT.md`**. AI session rules: `.cursorrules`.
-
-### Path Auto-Detection
-
-The app auto-detects its root directory via `APP_ROOT` in `services/config.py`. No hardcoded paths need to change when relocating the project — `os.path.dirname(os.path.abspath(__file__))` handles it automatically.
-
----
+Development uses Python 3.12 and an isolated checkout with local configuration. See the
+[developer reference](DEVELOPMENT.md) for environment paths, regression tests, and the Git workflow.
 
 ## Deployment
 
-### Production Deploy
-
-```bash
-# Run on production server
-cd /svr/dashboard-nagios
-./deploy_from_dev.sh
-```
-
-The deploy script:
-1. Backs up current files + module directories
-2. Pulls new files from dev server via SCP (SSH ControlMaster for single password prompt)
-3. Cleans `__pycache__`
-4. Stops OpenRC `dashboard-nagios`
-5. Installs Python dependencies
-6. Runs creds encryption migration (idempotent)
-7. Restarts the **single** `nagios-proxy` multiplexer (`start_proxy_daemon.py restart` — not 14× `proxy.py`)
-8. Verifies app imports (auto-rollback on failure)
-8b. Migrates `host_stages.json` → SQLite if needed (`migrate_stages_to_db.py`)
-9. Starts `dashboard-nagios` (auto-rollback on failure)
-10. Health check (`GET /health`)
-
-`nagios-poller` is a separate OpenRC service. After poller code changes, restart it explicitly:
-
-```bash
-rc-service nagios-poller restart
-rc-service nagios-proxy status
-```
-
-### Rollback
-
-Backup is created at `config/backups/deploy_backup_<timestamp>/` before each deploy. Auto-rollback triggers if:
-- SCP fails for any file or module directory
-- App module import verification fails
-- Service fails to start after deploy
-
-Manual rollback:
-```bash
-rc-service dashboard-nagios stop
-cp config/backups/deploy_backup_<timestamp>/app.py app.py
-rm -rf services/ utils/ blueprints/
-cp -r config/backups/deploy_backup_<timestamp>/services services/
-cp -r config/backups/deploy_backup_<timestamp>/utils utils/
-cp -r config/backups/deploy_backup_<timestamp>/blueprints blueprints/
-pip install -r config/backups/deploy_backup_<timestamp>/requirements.txt
-rc-service dashboard-nagios start
-```
+Production runs on Alpine/OpenRC and receives code only through the Safe Release Publisher.
+[POLICY.md](POLICY.md) defines risk levels and approvals, [SAFE_RELEASE.md](SAFE_RELEASE.md) has the
+release and recovery commands, and [PRODUCTION_BASELINE.md](PRODUCTION_BASELINE.md) records what is
+installed.
 
 ---
 
@@ -675,11 +624,12 @@ docker ps | grep ldap-server
 # Restart it if stopped
 docker start ldap-server
 
-# Test the connection manually
+# Test the connection manually. Read the administrator credential from its private
+# file; do not place the credential on the command line.
 docker exec ldap-server ldapsearch -x \
   -H ldap://localhost:389 \
   -D "cn=admin,dc=bnet,dc=id" \
-  -w admin \
+  -y /path/to/ldap-admin.password \
   -b "dc=bnet,dc=id"
 ```
 

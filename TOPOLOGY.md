@@ -6,7 +6,7 @@ The graph uses the explicit `parents` directives in `/svr/<server>/etc/objects/l
 
 ## View and edit
 
-Use search to find a host by name, alias or address. Selecting it highlights related edges and lists its parents and children. Use zoom, fit, pan, fullscreen or the alternate layout direction to explore larger graphs. Dragged positions exist in page memory and survive status refresh. **Reset layout** or a page reload restores generated positions.
+Use search to find a host by name, alias or address. Selecting it highlights related edges and lists its parents and children. The initial layout adapts to graph size. Larger graphs can open with branches collapsed and show the counts of hidden DOWN or UNREACHABLE hosts. Expand a branch to inspect its hosts. Use zoom, fit, pan, fullscreen or the alternate layout direction to explore larger graphs. Dragged positions exist in page memory and survive status refresh. **Reset layout** or a page reload restores generated positions.
 
 Administrators can enter **Edit connections** for servers explicitly enabled by the operator. Select the child, then add or remove parents using its connection panel. A replacement combines removing the old parent and adding the new one. Dashed green and red edges show pending additions and removals. Undo, redo and cancel operate on the browser draft. **Update topology** shows the proposed changes before sending a request.
 
@@ -45,7 +45,7 @@ The writer verifies a writable directory binding from the expected local `/svr/<
 
 Nagios `-v` runs in that container with a staged main config pointing to the candidate. A verified backup is stored in the existing Host Manager backup directory. Publication uses the shared atomic replacement helper and preserves UID, GID and mode. The selected container restarts through the existing Docker workflow. A bounded readiness check confirms that a fresh Nagios process reports its PID and primary configuration. Success also requires the effective parent lists in its fresh object cache to match the edited hosts. A failed apply rolls back only while the published file identity, metadata and bytes still match. Recovery confirms the previous effective parents after restarting. If a restart times out, the original file is restored and the runtime outcome is reported as uncertain for operator verification.
 
-Before enabling any server, confirm all application writers use the shared lock. Schedule around external scripts, manual edits and direct service controls that do not use that lock. Verify the exact container mount, permissions and restart behavior. Include the new template and local vendor asset in any future deployment manifest.
+Enabling writes for a server is a Level 3 change under [POLICY.md](POLICY.md). Before enabling, confirm all application writers use the shared lock. Schedule around external scripts, manual edits and direct service controls that do not use that lock. Verify the exact container mount, permissions and restart behavior.
 
 ## Isolated development
 

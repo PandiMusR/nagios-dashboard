@@ -10,8 +10,17 @@ CONTAINER_NAME=$1
 PORT=$2
 VOLUME_PATH="/svr/${CONTAINER_NAME}"
 
-# Build Docker image
-docker build -t nagios-ldap:latest .
+APP_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd) || exit 1
+PYTHONPATH="$APP_ROOT" python3 -B - <<'EOF' || exit 1
+from services.ldap_service import read_ldap_admin_password
+
+try:
+    read_ldap_admin_password()
+except RuntimeError as error:
+    raise SystemExit(str(error)) from None
+EOF
+
+docker image inspect nagios-ldap:latest >/dev/null 2>&1 || exit 1
 
 # Create volume directories
 mkdir -p ${VOLUME_PATH}/etc/
@@ -23,7 +32,9 @@ docker rm ${CONTAINER_NAME} 2>/dev/null
 
 # Run temporary container to copy files
 echo "Creating temporary container to copy files..."
-docker run -d --name ${CONTAINER_NAME}_temp nagios-ldap:latest
+docker run -d --name "${CONTAINER_NAME}_temp" \
+  --mount "type=bind,source=$LDAP_ADMIN_PASSWORD_FILE,target=/opt/nagios/etc/ldap-admin.password,readonly" \
+  nagios-ldap:latest || exit 1
 sleep 2
 
 # Get gateway IP from temporary container
@@ -32,7 +43,9 @@ echo "Detected gateway IP: ${GATEWAY_IP}"
 
 # Copy files from container to host
 echo "Copying Nagios files to host..."
-docker cp ${CONTAINER_NAME}_temp:/opt/nagios/etc/. ${VOLUME_PATH}/etc/
+umask 077
+docker cp ${CONTAINER_NAME}_temp:/opt/nagios/etc/. ${VOLUME_PATH}/etc/ || exit 1
+install -m 0600 "$LDAP_ADMIN_PASSWORD_FILE" "$VOLUME_PATH/etc/ldap-admin.password" || exit 1
 docker cp ${CONTAINER_NAME}_temp:/opt/nagios/libexec/. ${VOLUME_PATH}/plugin/
 
 # Remove temporary container
@@ -55,6 +68,9 @@ docker run -d \
 
 # Wait for container to be ready
 sleep 3
+docker cp "$APP_ROOT/create-nagios/nagios.conf" "${CONTAINER_NAME}:/etc/apache2/conf.d/nagios.conf" || exit 1
+docker exec ${CONTAINER_NAME} httpd -t || exit 1
+docker exec ${CONTAINER_NAME} httpd -k graceful || exit 1
 
 # Install python3 and snmp tools inside container (Alpine Linux)
 echo "Installing python3 and snmp tools in container..."

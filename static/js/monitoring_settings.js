@@ -81,3 +81,19 @@ document.getElementById('addCategoryModal').addEventListener('click', function(e
         closeAddCategoryModal();
     }
 });
+
+const navigationForm = document.getElementById('navigation-visibility-form');
+if (navigationForm) {
+    for (const row of navigationForm.querySelectorAll('tbody tr')) {
+        const [nagios, topology] = row.querySelectorAll('input[type="checkbox"]');
+        const validate = () => {
+            const invalid = !nagios.checked && !topology.checked;
+            nagios.setCustomValidity(invalid ? 'Select Show Nagios, Show Topology, or both for this server.' : '');
+            nagios.setAttribute('aria-invalid', String(invalid));
+            topology.setAttribute('aria-invalid', String(invalid));
+        };
+        row.addEventListener('change', validate);
+        window.addEventListener('pageshow', validate);
+        validate();
+    }
+}

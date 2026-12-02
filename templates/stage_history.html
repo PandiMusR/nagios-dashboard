@@ -1,24 +1,26 @@
 {% extends "base.html" %}
 {% block title %}Stage History{% endblock %}
+{% block extra_css %}
+<link rel="stylesheet" href="/static/css/stage_history.css?v=event-source-1">
+{% endblock %}
 {% block content %}
-<link rel="stylesheet" href="/static/css/stage_history.css?v=20261113-noc6">
 
 <div class="page-header">
-    <h1><i class="fas fa-history"></i> Stage History</h1>
+    <h1><i class="fas fa-history" aria-hidden="true"></i> Stage History</h1>
     <p>Catatan lengkap semua perubahan stage host</p>
 </div>
 
 <div class="section-card">
-    <h3><i class="fas fa-filter"></i> Filter</h3>
+    <h3><i class="fas fa-filter" aria-hidden="true"></i> Filter</h3>
     <form method="GET" action="/stage-history">
         <div class="form-grid">
             <div class="form-group">
-                <label>Host</label>
-                <input type="text" name="host" value="{{ request.args.get('host', '') }}" placeholder="Filter by hostname...">
+                <label for="history_host">Host</label>
+                <input type="text" id="history_host" name="host" value="{{ request.args.get('host', '') }}" placeholder="Filter by hostname...">
             </div>
             <div class="form-group">
-                <label>Container / Server</label>
-                <input type="text" name="container" value="{{ request.args.get('container', '') }}" placeholder="Filter by server...">
+                <label for="history_container">Container / Server</label>
+                <input type="text" id="history_container" name="container" value="{{ request.args.get('container', '') }}" placeholder="Filter by server...">
             </div>
             <div class="form-group">
                 <label for="start_date">Start Date</label>
@@ -28,25 +30,56 @@
                 <label for="end_date">End Date</label>
                 <input type="date" id="end_date" name="end_date" value="{{ request.args.get('end_date', '') }}">
             </div>
+            <div class="form-group history-source-filter">
+                <label for="event_source">Event Source</label>
+                <select id="event_source" name="event_source">
+                    {% for source, label in event_sources.items() %}
+                    <option value="{{ source }}"{% if source == event_source %} selected{% endif %}>{{ label }}</option>
+                    {% endfor %}
+                </select>
+            </div>
             <div class="form-group">
-                <label>Limit</label>
-                <select name="limit" onchange="this.form.submit()">
-                    <option value="50" {% if limit == 50 %}selected{% endif %}>50 entries</option>
-                    <option value="100" {% if limit == 100 %}selected{% endif %}>100 entries</option>
-                    <option value="250" {% if limit == 250 %}selected{% endif %}>250 entries</option>
-                    <option value="500" {% if limit == 500 %}selected{% endif %}>500 entries</option>
+                <label for="history_limit">Limit</label>
+                <select id="history_limit" name="limit" onchange="this.form.submit()">
+                    {% if filters.limit not in (50, 100, 250, 500) %}
+                    <option value="{{ filters.limit }}" selected>{{ filters.limit }} entries</option>
+                    {% endif %}
+                    <option value="50" {% if filters.limit == 50 %}selected{% endif %}>50 entries</option>
+                    <option value="100" {% if filters.limit == 100 %}selected{% endif %}>100 entries</option>
+                    <option value="250" {% if filters.limit == 250 %}selected{% endif %}>250 entries</option>
+                    <option value="500" {% if filters.limit == 500 %}selected{% endif %}>500 entries</option>
                 </select>
             </div>
         </div>
         <div class="filter-actions">
-            <button type="submit" class="btn-primary"><i class="fas fa-search"></i> Filter</button>
-            <a href="/stage-history" class="btn-secondary"><i class="fas fa-undo"></i> Reset</a>
+            <button type="submit" class="btn-primary"><i class="fas fa-search" aria-hidden="true"></i> Filter</button>
+            <a href="/stage-history" class="btn-secondary"><i class="fas fa-undo" aria-hidden="true"></i> Reset</a>
         </div>
     </form>
 </div>
 
+{% if busy %}
+<div class="alert alert-warning" role="alert">Stage History is busy. Click Filter to try again with your selections.</div>
+{% else %}
 <div class="section-card">
-    <h3><i class="fas fa-list"></i> History ({{ entries|length }} entries)</h3>
+    <nav class="history-summary" aria-label="Event Source shortcuts">
+        {% for source, label in (
+            ('all', 'Total Events'),
+            ('exclude-auto-reset', 'Non Auto-reset'),
+            ('auto-reset', 'System Auto-reset'),
+            ('auto-detect', 'System Auto-detect'),
+            ('per-user', 'Per user')
+        ) %}
+        <a class="history-counter" href="{{ url_for('auth.stage_history_page', event_source=source, **filters) }}"{% if source == event_source %} aria-current="true"{% endif %}>
+            <span>{{ label }}</span>
+            <strong>{{ counts[source] }}</strong>
+        </a>
+        {% endfor %}
+    </nav>
+    <div class="history-heading">
+        <h3><i class="fas fa-list" aria-hidden="true"></i> History ({{ counts[event_source] }} entries)</h3>
+        <p>Showing {{ entries|length }} of {{ counts[event_source] }} entries</p>
+    </div>
     {% if entries %}
     <div>
         <table class="history-table">
@@ -82,9 +115,10 @@
     </div>
     {% else %}
     <div class="empty-state">
-        <i class="fas fa-history"></i>
+        <i class="fas fa-history" aria-hidden="true"></i>
         <p>Belum ada stage history</p>
     </div>
     {% endif %}
 </div>
+{% endif %}
 {% endblock %}

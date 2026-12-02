@@ -1,6 +1,6 @@
-# Nagios Dashboard — AI session rules
+# Nagios Dashboard — runtime constraints
 
-Read `AGENTS.md` and `README.md` Architecture before changing code. This file is the hard constraint set.
+These technical constraints cannot be waived by any instruction. Process, risk levels, authorization and release rules are in `POLICY.md` only. Architecture detail is in `DEVELOPMENT.md`.
 
 ## Tech stack (do not replace)
 
@@ -9,7 +9,7 @@ Read `AGENTS.md` and `README.md` Architecture before changing code. This file is
 - Web: Flask 3 + Waitress (8 threads, one process)
 - Snapshot / stages: SQLite WAL (`config/nagios_snapshot.db`, `config/host_stages.db`)
 - Iframe proxy: `asyncio` + `aiohttp` (`services/async_proxy.py`)
-- Frontend: Jinja2 + Bootstrap + vanilla JS (no Node, no SPA build)
+- Frontend: Jinja2 + project CSS + vanilla JS (no Node, no SPA build; Node is used only by CI checks)
 - Settings still in gitignored JSON; credentials Fernet-encrypted
 
 Production is a **~2 GB RAM** LXC with no swap and OOM history. Extra processes, Redis, Postgres, and Node toolchains are out of scope.
@@ -30,7 +30,9 @@ Production is a **~2 GB RAM** LXC with no swap and OOM history. Extra processes,
 
 3. **Keep memory usage absolutely minimal** to respect the 2 GB LXC constraint. Do not add a proxy-per-container, a second Waitress, or an in-process CGI loop. Prefer one small background process over work on Waitress threads.
 
-4. **Intensive Monitoring is on HOLD.** Its code is stripped/disabled on Production (`INTENSIVE_HOLD_EXCLUDE` in `deploy_from_dev.sh`). Do not re-enable `intensive_worker.py`, `blueprints/intensive.py`, or the intensive OpenRC unit. Do not confuse this with the Uptime Kuma page (`monitoring_intens.py`).
+4. **Intensive Monitoring is on HOLD.** Its code is absent from Production. Never include `intensive_worker.py`, `blueprints/intensive.py`, `intensive_db.py` or the intensive OpenRC unit in a release artifact. Do not confuse this with the Uptime Kuma page (`monitoring_intens.py`).
+
+5. **Production code changes only through the Safe Release Publisher** (`SAFE_RELEASE.md`). Never copy files directly, run `deploy_from_dev.sh`, or bypass the startup guard, expected-before checks or shared locks.
 
 ## Implementation defaults
 
@@ -38,4 +40,4 @@ Production is a **~2 GB RAM** LXC with no swap and OOM history. Extra processes,
 - Poller creds: `config/nagios_creds_<container>.json`, not the logged-in LDAP password.
 - Incomplete CGI: store errors on `container_health`; never treat a failed fetch as “all UP”.
 - Do not commit unless asked. Do not add comments unless asked.
-- Config (`config/`) is gitignored — never copy it to Production in a UI deploy.
+- Config (`config/`), databases and secrets are gitignored and never part of a release artifact.

@@ -48,6 +48,13 @@ CREATE TABLE IF NOT EXISTS host_snapshot (
 );
 CREATE INDEX IF NOT EXISTS idx_host_snapshot_status
     ON host_snapshot (container, status_code);
+CREATE TABLE IF NOT EXISTS manual_host_acks (
+    revision INTEGER PRIMARY KEY AUTOINCREMENT,
+    container TEXT NOT NULL,
+    hostname TEXT NOT NULL,
+    acknowledged INTEGER NOT NULL,
+    UNIQUE (container, hostname)
+);
 CREATE TABLE IF NOT EXISTS schema_migrations (
     version INTEGER PRIMARY KEY
 );
@@ -62,11 +69,11 @@ ON CONFLICT(container, hostname) DO UPDATE SET
     name = excluded.name,
     status_code = excluded.status_code,
     plugin_output = excluded.plugin_output,
-    service_plugin_output = excluded.service_plugin_output,
+    service_plugin_output = COALESCE(excluded.service_plugin_output, host_snapshot.service_plugin_output),
     last_check_ms = excluded.last_check_ms,
     last_state_change_ms = excluded.last_state_change_ms,
     acknowledged = excluded.acknowledged,
-    address = excluded.address,
+    address = COALESCE(excluded.address, host_snapshot.address),
     port = excluded.port,
     updated_at = excluded.updated_at
 """
@@ -76,19 +83,23 @@ INSERT INTO container_health (
     container, last_attempt_at, last_success_at, last_error,
     consecutive_failures, host_count, duration_ms, port,
     services_ok, services_warning, services_critical, services_unknown
-) VALUES (?, ?, ?, NULL, 0, ?, ?, ?, ?, ?, ?, ?)
+) VALUES (
+    :container, :now, :success_at, :error, 0, :host_count, :duration_ms, :port,
+    COALESCE(:services_ok, 0), COALESCE(:services_warning, 0),
+    COALESCE(:services_critical, 0), COALESCE(:services_unknown, 0)
+)
 ON CONFLICT(container) DO UPDATE SET
     last_attempt_at = excluded.last_attempt_at,
-    last_success_at = excluded.last_success_at,
-    last_error = NULL,
+    last_success_at = COALESCE(excluded.last_success_at, container_health.last_success_at),
+    last_error = excluded.last_error,
     consecutive_failures = 0,
     host_count = excluded.host_count,
     duration_ms = excluded.duration_ms,
     port = excluded.port,
-    services_ok = COALESCE(excluded.services_ok, container_health.services_ok),
-    services_warning = COALESCE(excluded.services_warning, container_health.services_warning),
-    services_critical = COALESCE(excluded.services_critical, container_health.services_critical),
-    services_unknown = COALESCE(excluded.services_unknown, container_health.services_unknown)
+    services_ok = COALESCE(:services_ok, container_health.services_ok),
+    services_warning = COALESCE(:services_warning, container_health.services_warning),
+    services_critical = COALESCE(:services_critical, container_health.services_critical),
+    services_unknown = COALESCE(:services_unknown, container_health.services_unknown)
 """
 
 _SERVICE_COLUMNS = (
@@ -102,11 +113,11 @@ _ERROR_SQL = """
 INSERT INTO container_health (
     container, last_attempt_at, last_success_at, last_error,
     consecutive_failures, host_count, duration_ms, port
-) VALUES (?, ?, NULL, ?, 1, 0, NULL, ?)
+) VALUES (?, ?, NULL, ?, ?, 0, NULL, ?)
 ON CONFLICT(container) DO UPDATE SET
     last_attempt_at = excluded.last_attempt_at,
     last_error = excluded.last_error,
-    consecutive_failures = container_health.consecutive_failures + 1,
+    consecutive_failures = container_health.consecutive_failures + excluded.consecutive_failures,
     port = COALESCE(excluded.port, container_health.port)
 """
 
@@ -123,14 +134,19 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
 def _connect(db_path: str) -> sqlite3.Connection:
     os.makedirs(os.path.dirname(db_path), exist_ok=True)
     conn = sqlite3.connect(db_path, timeout=10, check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    conn.execute('PRAGMA journal_mode=WAL')
-    conn.execute('PRAGMA busy_timeout=5000')
-    conn.execute('PRAGMA synchronous=NORMAL')
-    conn.executescript(_SCHEMA)
-    _ensure_schema(conn)
-    conn.execute('INSERT OR IGNORE INTO schema_migrations (version) VALUES (1)')
-    conn.commit()
+    try:
+        conn.row_factory = sqlite3.Row
+        conn.execute('PRAGMA busy_timeout=5000')
+        conn.execute('PRAGMA journal_mode=WAL')
+        conn.execute('PRAGMA synchronous=NORMAL')
+        conn.executescript(_SCHEMA)
+        with conn:
+            conn.execute('BEGIN IMMEDIATE')
+            _ensure_schema(conn)
+            conn.execute('INSERT OR IGNORE INTO schema_migrations (version) VALUES (1)')
+    except BaseException:
+        conn.close()
+        raise
     return conn
 
 
@@ -142,6 +158,7 @@ def init_db(db_path: str | None = None) -> sqlite3.Connection:
             return _conn
         if _conn is not None:
             _conn.close()
+            _conn = None
         _conn = _connect(path)
         _conn_path = path
         return _conn
@@ -191,20 +208,43 @@ def get_container_health(container: str, db_path: str | None = None) -> dict | N
     return _row_to_health(row) if row else None
 
 
+def _health_rows(conn: sqlite3.Connection, containers: list[str] | None) -> list[sqlite3.Row]:
+    if containers is None:
+        return conn.execute('SELECT * FROM container_health').fetchall()
+    if not containers:
+        return []
+    placeholders = ','.join('?' * len(containers))
+    return conn.execute(
+        f'SELECT * FROM container_health WHERE container IN ({placeholders})', containers,
+    ).fetchall()
+
+
 def list_container_health(
     containers: list[str] | None = None,
     db_path: str | None = None,
 ) -> dict[str, dict]:
     conn = init_db(db_path)
-    sql = 'SELECT * FROM container_health'
-    params: tuple = ()
-    if containers:
-        placeholders = ','.join('?' * len(containers))
-        sql += f' WHERE container IN ({placeholders})'
-        params = tuple(containers)
     with _lock:
-        rows = conn.execute(sql, params).fetchall()
+        rows = _health_rows(conn, containers)
     return {row['container']: _row_to_health(row) for row in rows}
+
+
+def _snapshot_host_rows(
+    conn: sqlite3.Connection,
+    containers: list[str],
+    down_only: bool,
+    include_acked: bool,
+) -> list[sqlite3.Row]:
+    placeholders = ','.join('?' * len(containers))
+    sql = f'SELECT * FROM host_snapshot WHERE container IN ({placeholders})'
+    params: list = list(containers)
+    if down_only:
+        status_ph = ','.join('?' * len(_DOWN_STATUS_CODES))
+        sql += f' AND status_code IN ({status_ph})'
+        params.extend(_DOWN_STATUS_CODES)
+    if not include_acked:
+        sql += ' AND acknowledged = 0'
+    return conn.execute(sql, params).fetchall()
 
 
 def list_snapshot_hosts(
@@ -216,18 +256,24 @@ def list_snapshot_hosts(
     if not containers:
         return []
     conn = init_db(db_path)
-    placeholders = ','.join('?' * len(containers))
-    sql = f'SELECT * FROM host_snapshot WHERE container IN ({placeholders})'
-    params: list = list(containers)
-    if down_only:
-        status_ph = ','.join('?' * len(_DOWN_STATUS_CODES))
-        sql += f' AND status_code IN ({status_ph})'
-        params.extend(_DOWN_STATUS_CODES)
-    if not include_acked:
-        sql += ' AND acknowledged = 0'
     with _lock:
-        rows = conn.execute(sql, params).fetchall()
+        rows = _snapshot_host_rows(conn, containers, down_only, include_acked)
     return [_row_to_host(row) for row in rows]
+
+
+def monitoring_snapshot(
+    containers: list[str], db_path: str | None = None,
+) -> tuple[list[dict], list[str]]:
+    if not containers:
+        return [], []
+    conn = init_db(db_path)
+    with _lock, conn:
+        conn.execute('BEGIN')
+        health_rows = _health_rows(conn, containers)
+        host_rows = _snapshot_host_rows(conn, containers, down_only=True, include_acked=False)
+    health = {row['container']: _row_to_health(row) for row in health_rows}
+    errors = container_fetch_error_map(containers, health_map=health)
+    return [_row_to_host(row) for row in host_rows], list(errors.values())
 
 
 def topology_snapshot(container: str, limit: int, db_path: str | None = None):
@@ -245,6 +291,26 @@ def topology_snapshot(container: str, limit: int, db_path: str | None = None):
     return hosts, health
 
 
+def manual_ack_revision() -> int:
+    conn = init_db()
+    with _lock:
+        row = conn.execute("SELECT seq FROM sqlite_sequence WHERE name = 'manual_host_acks'").fetchone()
+        return row[0] if row else 0
+
+
+def _manual_acks_since(conn, container, revision):
+    return {row['hostname']: row['acknowledged'] for row in conn.execute(
+        'SELECT hostname, acknowledged FROM manual_host_acks WHERE container = ? AND revision > ?',
+        (container, revision),
+    )}
+
+
+def manual_acks_since(container: str, revision: int) -> dict[str, int]:
+    conn = init_db()
+    with _lock:
+        return _manual_acks_since(conn, container, revision)
+
+
 def commit_successful_fetch(
     container: str,
     hosts: list[dict],
@@ -252,59 +318,71 @@ def commit_successful_fetch(
     port: str,
     services: dict | None = None,
     db_path: str | None = None,
+    *,
+    error: str | None = None,
+    prune_missing: bool = True,
+    ack_revision: int | None = None,
 ) -> None:
-    """Replace one container's host rows and clear its fetch error in one transaction.
+    """Publish validated host status and health together.
 
-    Failed fetches must call record_fetch_error instead so stale hosts stay put.
-    Pass services=None to keep the previous service counters.
+    A partial fetch retains the last complete timestamp. An unavailable
+    enrichment uses None to preserve the previous value for that host.
     """
     conn = init_db(db_path)
-    now = datetime.now().isoformat()
-    if services is None:
-        svc_ok = svc_warn = svc_crit = svc_unk = None
-    else:
-        svc_ok = int(services.get('ok') or 0)
-        svc_warn = int(services.get('warning') or 0)
-        svc_crit = int(services.get('critical') or 0)
-        svc_unk = int(services.get('unknown') or 0)
-    with _lock:
-        seen: list[str] = []
-        for host in hosts:
-            hostname = host['hostname']
-            seen.append(hostname)
-            conn.execute(
-                _HOST_UPSERT_SQL,
+    seen = {host['hostname'] for host in hosts}
+    with _lock, conn:
+        conn.execute('BEGIN IMMEDIATE')
+        now = datetime.now().isoformat()
+        overrides = _manual_acks_since(conn, container, ack_revision) if ack_revision is not None else {}
+        conn.executemany(
+            _HOST_UPSERT_SQL,
+            (
                 (
                     container,
-                    hostname,
-                    host.get('name') or hostname,
+                    host['hostname'],
+                    host.get('name') or host['hostname'],
                     int(host.get('status_code') or 0),
                     host.get('plugin_output') or '',
-                    host.get('service_plugin_output') or '',
+                    host.get('service_plugin_output', ''),
                     int(host.get('last_check_ms') or 0),
                     int(host.get('last_state_change_ms') or 0),
-                    1 if host.get('acknowledged') else 0,
-                    host.get('address') or 'N/A',
+                    overrides.get(host['hostname'], int(bool(host.get('acknowledged')))),
+                    host.get('address', 'N/A'),
                     host.get('port') or port,
                     now,
-                ),
-            )
-        if seen:
-            placeholders = ','.join('?' * len(seen))
-            conn.execute(
-                f'DELETE FROM host_snapshot WHERE container = ? AND hostname NOT IN ({placeholders})',
-                [container, *seen],
-            )
-        else:
-            conn.execute('DELETE FROM host_snapshot WHERE container = ?', (container,))
-        conn.execute(
-            _SUCCESS_SQL,
-            (
-                container, now, now, len(hosts), int(duration_ms), port,
-                svc_ok, svc_warn, svc_crit, svc_unk,
+                )
+                for host in hosts
             ),
         )
-        conn.commit()
+        if prune_missing:
+            existing = conn.execute(
+                'SELECT hostname FROM host_snapshot WHERE container = ?', (container,),
+            )
+            removed = {row['hostname'] for row in existing} - seen
+            conn.executemany(
+                'DELETE FROM host_snapshot WHERE container = ? AND hostname = ?',
+                ((container, hostname) for hostname in removed),
+            )
+            host_count = len(seen)
+        else:
+            host_count = conn.execute(
+                'SELECT COUNT(*) FROM host_snapshot WHERE container = ?', (container,),
+            ).fetchone()[0]
+        if ack_revision is not None:
+            conn.execute(
+                'DELETE FROM manual_host_acks WHERE container = ? AND revision <= ?',
+                (container, ack_revision),
+            )
+        conn.execute(
+            _SUCCESS_SQL,
+            {
+                'container': container, 'now': now, 'success_at': None if error else now,
+                'error': error, 'host_count': host_count, 'duration_ms': int(duration_ms),
+                'port': port,
+                **{f'services_{key}': None if services is None else int(services.get(key) or 0)
+                   for key in ('ok', 'warning', 'critical', 'unknown')},
+            },
+        )
 
 
 def record_fetch_error(
@@ -312,13 +390,14 @@ def record_fetch_error(
     error: str,
     port: str | None = None,
     db_path: str | None = None,
+    *,
+    increment_failure: bool = True,
 ) -> None:
     """Record a CGI/timeout failure. Does not touch host_snapshot rows."""
     conn = init_db(db_path)
     now = datetime.now().isoformat()
-    with _lock:
-        conn.execute(_ERROR_SQL, (container, now, error, port))
-        conn.commit()
+    with _lock, conn:
+        conn.execute(_ERROR_SQL, (container, now, error, int(increment_failure), port))
 
 
 def set_host_acknowledged(
@@ -328,7 +407,13 @@ def set_host_acknowledged(
     db_path: str | None = None,
 ) -> None:
     conn = init_db(db_path)
-    with _lock:
+    with _lock, conn:
+        conn.execute(
+            'INSERT INTO manual_host_acks (container, hostname, acknowledged) VALUES (?, ?, ?) '
+            'ON CONFLICT(container, hostname) DO UPDATE SET '
+            'revision = excluded.revision, acknowledged = excluded.acknowledged',
+            (container, hostname, int(acknowledged)),
+        )
         conn.execute(
             """
             UPDATE host_snapshot
@@ -337,7 +422,6 @@ def set_host_acknowledged(
             """,
             (1 if acknowledged else 0, container, hostname),
         )
-        conn.commit()
 
 
 def count_hosts(db_path: str | None = None) -> int:
@@ -363,11 +447,9 @@ def list_snapshot_containers(db_path: str | None = None) -> list[str]:
     return [row['container'] for row in rows]
 
 
-def count_hosts_by_container(
-    containers: list[str] | None = None,
-    db_path: str | None = None,
-) -> dict[str, dict]:
-    conn = init_db(db_path)
+def _host_count_rows(
+    conn: sqlite3.Connection, containers: list[str] | None,
+) -> list[sqlite3.Row]:
     sql = """
         SELECT container,
                SUM(CASE WHEN status_code = 2 THEN 1 ELSE 0 END) AS up,
@@ -379,13 +461,15 @@ def count_hosts_by_container(
     params: tuple = ()
     if containers is not None:
         if not containers:
-            return {}
+            return []
         placeholders = ','.join('?' * len(containers))
         sql += f' WHERE container IN ({placeholders})'
         params = tuple(containers)
     sql += ' GROUP BY container'
-    with _lock:
-        rows = conn.execute(sql, params).fetchall()
+    return conn.execute(sql, params).fetchall()
+
+
+def _host_counts(rows: list[sqlite3.Row]) -> dict[str, dict]:
     return {
         row['container']: {
             'up': int(row['up'] or 0),
@@ -397,6 +481,29 @@ def count_hosts_by_container(
     }
 
 
+def count_hosts_by_container(
+    containers: list[str] | None = None,
+    db_path: str | None = None,
+) -> dict[str, dict]:
+    conn = init_db(db_path)
+    with _lock:
+        rows = _host_count_rows(conn, containers)
+    return _host_counts(rows)
+
+
+def dashboard_snapshot(
+    containers: list[str], db_path: str | None = None,
+) -> tuple[dict[str, dict], dict[str, dict]]:
+    if not containers:
+        return {}, {}
+    conn = init_db(db_path)
+    with _lock, conn:
+        conn.execute('BEGIN')
+        health_rows = _health_rows(conn, containers)
+        count_rows = _host_count_rows(conn, containers)
+    return {row['container']: _row_to_health(row) for row in health_rows}, _host_counts(count_rows)
+
+
 def fetch_error_message(container: str, reason: str) -> str:
     return f'Failed to fetch data from container {container} ({reason})'
 
@@ -406,8 +513,9 @@ def snapshot_stale_after_seconds() -> int:
     interval = 30
     try:
         with open(path) as f:
-            interval = int(json.load(f).get('refresh_interval') or 30)
-            interval = max(5, interval)
+            config = json.load(f)
+            if isinstance(config, dict):
+                interval = max(5, int(config.get('refresh_interval') or interval))
     except (OSError, json.JSONDecodeError, TypeError, ValueError):
         pass
     return interval * 2
@@ -417,11 +525,14 @@ def container_fetch_error_map(
     containers: list[str],
     stale_after_seconds: int | None = None,
     db_path: str | None = None,
+    *,
+    health_map: dict[str, dict] | None = None,
 ) -> dict[str, str]:
     if not containers:
         return {}
     stale_after = snapshot_stale_after_seconds() if stale_after_seconds is None else stale_after_seconds
-    health_map = list_container_health(containers, db_path=db_path)
+    if health_map is None:
+        health_map = list_container_health(containers, db_path=db_path)
     now = datetime.now()
     errors: dict[str, str] = {}
     for name in containers:

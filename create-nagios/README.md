@@ -54,3 +54,12 @@ docker run -d --name nagios1 \
 docker logs -f <nama>
 docker stop <nama> && docker rm <nama>
 ```
+
+## LDAP bind credential
+
+Set `LDAP_ADMIN_PASSWORD_FILE` to the provisioned Dashboard credential file before running
+`build.sh`. The builder installs a 0600 copy at `/svr/<container>/etc/ldap-admin.password`
+for the Apache user inside the container. Apache reads that file with
+`AuthLDAPBindPassword "exec:/bin/cat /opt/nagios/etc/ldap-admin.password"`.
+Reload Apache after a coordinated credential rotation. Do not recreate a running container
+from an image that still has the password in `nagios.conf`.

@@ -72,6 +72,42 @@ class GraphTests(unittest.TestCase):
     def test_no_op_keeps_order_and_formatting(self):
         self.assertEqual(Topology(SOURCE).updated({'AP1': ['POP002', 'KELURAHAN']}), SOURCE)
 
+    def test_bare_parents_and_service_blocks_are_accepted(self):
+        source = (
+            'define service {\n use local-service\n host_name ignored\n}\n'
+            'define host {\n host_name child\n parents\n}\n'
+            'define host {\n host_name POP[1]\n parents child\n}\n'
+        )
+        nodes, edges, warnings = Topology(source).graph()
+        self.assertEqual(warnings, [])
+        self.assertEqual({node['id']: node['parents'] for node in nodes}, {'child': [], 'POP[1]': ['child']})
+        self.assertEqual(edges, [{'parent': 'child', 'child': 'POP[1]'}])
+        quoted = 'SITE\u2019S\u00a0POP'
+        nodes, _, _ = Topology(f'define host {{\n host_name {quoted}\n parents POP[1]\n}}\n' + source).graph()
+        self.assertIn(quoted, {node['id'] for node in nodes})
+
+    def test_bare_parents_can_be_replaced(self):
+        source = 'define host {\n host_name child\n parents\n}\ndefine host {\n host_name POP001\n}\n'
+        updated = Topology(source).updated({'child': ['POP001']})
+        self.assertEqual(Topology(updated).hosts['child'].parents, ['POP001'])
+
+    def test_internal_tab_in_existing_identity_is_preserved(self):
+        name = '123456789\tExisting Host'
+        source = (f'define host {{\n host_name {name}\n}}\n'
+                  f'define host {{\n host_name child\n parents {name}\n}}\n')
+        topology = Topology(source)
+        nodes, edges, warnings = topology.graph()
+        self.assertEqual({node['id'] for node in nodes}, {name, 'child'})
+        self.assertEqual(edges, [{'parent': name, 'child': 'child'}])
+        self.assertEqual(warnings, [])
+        self.assertEqual(topology.updated({'child': [name]}), source)
+        self.assertEqual(Topology(topology.updated({'child': []})).hosts[name].name, name)
+
+    def test_control_characters_and_delimiters_still_rejected(self):
+        for char in ('\x00', '\x1b', '\x7f', '\r', '\n', '{', '}'):
+            with self.subTest(char=repr(char)), self.assertRaises(TopologyError):
+                Topology(f'define host {{\n host_name bad{char}name\n}}\n')
+
 
 class RouteTests(unittest.TestCase):
     def setUp(self):
@@ -147,6 +183,23 @@ class RouteTests(unittest.TestCase):
         self.assertEqual(self.submit().status_code, 403)
         self.login()
         self.assertEqual(self.submit(csrf=False).status_code, 400)
+
+    def test_graph_and_snapshot_match_special_host_identity_exactly(self):
+        name = 'SITE[1]+\tNorth\u00a0POP'
+        lookalike = 'SITE[1]+ North POP'
+        self.cfg.write_text(f'define host {{\n host_name {name}\n}}\n'
+                            f'define host {{\n host_name child\n parents {name}\n}}\n')
+        with sqlite3.connect(self.db) as conn:
+            conn.executemany('INSERT INTO host_snapshot(container, hostname, status_code) VALUES (?,?,?)',
+                             [('fixture', name, 4), ('fixture', lookalike, 2)])
+        self.login('user', {'nagios_fixture': True})
+        graph = self.client.get('/api/topology/fixture').json
+        self.assertEqual(graph['edges'], [{'parent': name, 'child': 'child'}])
+        self.assertEqual({node['id']: node['parents'] for node in graph['nodes']},
+                         {name: [], 'child': [name]})
+        self.assertEqual(graph['snapshot']['hosts'], {name: 'DOWN'})
+        status = self.client.get('/api/topology/fixture/status').json['hosts']
+        self.assertEqual((status[name], status[lookalike]), ('DOWN', 'UP'))
 
     def test_missing_snapshot_is_unknown_and_no_database_is_created(self):
         self.db.unlink()

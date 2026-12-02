@@ -809,3 +809,44 @@ body.is-wall > *:not(#view-only-table) { display: none; }
     .wall-table .status-badge { font-size: 14px; }
     .wall-duration { font-size: 14px; }
 }
+
+.monitoring-pagination {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: var(--space-2);
+    padding: var(--space-3);
+}
+.monitoring-pagination label {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    margin-inline-end: var(--space-2);
+}
+.monitoring-pagination select {
+    color: var(--text);
+    background: var(--surface-2);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: var(--space-2);
+}
+.monitoring-load-state {
+    margin: var(--space-2) 0;
+    color: var(--text-muted);
+}
+.monitoring-load-state:empty { display: none; }
+.wall .monitoring-load-state { padding-inline: var(--space-3); }
+
+.hosts-table tbody tr.row-selected { background: rgba(79, 70, 229, 0.08); }
+
+.monitoring-sort {
+    background: none;
+    border: 0;
+    color: inherit;
+    font: inherit;
+    text-align: inherit;
+    text-transform: inherit;
+    cursor: pointer;
+    padding: 0;
+}

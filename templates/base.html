@@ -21,13 +21,13 @@
     <noscript><style>html{background:#eef1f4;color:#1c2430}</style></noscript>
     <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
     <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap" rel="stylesheet">
-    <link rel="stylesheet" href="/static/css/base.css?v=20261114-noc15">
+    <link rel="stylesheet" href="/static/css/base.css?v=sidebar-visibility-1">
     {% block extra_css %}{% endblock %}
 </head>
 <body>
     <nav class="navbar" role="navigation" aria-label="Navigasi utama">
         <div class="nav-group">
-            <button type="button" class="burger" onclick="toggleSidebar()" aria-label="Toggle sidebar" aria-expanded="false">
+            <button type="button" class="burger" onclick="toggleSidebar()" aria-label="Toggle sidebar" aria-controls="sidebar" aria-expanded="true">
                 <i class="fa-solid fa-bars" aria-hidden="true"></i>
             </button>
             <a class="navbar-brand" href="/dashboard">
@@ -73,23 +73,47 @@
                 {% if session.get('role') == 'admin' or session.get('permissions', {}).get('host_manager') %}
                 <li><a href="/host-manager" class="{% if request.path == '/host-manager' %}active{% endif %}"><i class="fas fa-network-wired"></i><span>Host Manager</span></a></li>
                 {% endif %}
-                {% set has_nagios = namespace(value=false) %}
+                {% set directory = namespace(servers=[], active=false) %}
+                {% set visibility = navigation_visibility|default({}) %}
+                {% set native_server = request.view_args.get('container_name') if request.endpoint == 'nagios_proxy.nagios_proxy_root' else none %}
+                {% set topology_server = request.view_args.get('server') if request.endpoint == 'topology.page' else none %}
                 {% for server in nagios_servers %}
                     {% if session.get('role') == 'admin' or session.get('permissions', {}).get('nagios_' + server) %}
-                        {% set has_nagios.value = true %}
+                        {% set directory.servers = directory.servers + [server] %}
+                        {% set mode = visibility.get(server, 'both') %}
+                        {% if (native_server == server and mode != 'topology') or (topology_server == server and mode != 'nagios') %}
+                            {% set directory.active = true %}
+                        {% endif %}
                     {% endif %}
                 {% endfor %}
-                {% if has_nagios.value %}
+                {% if directory.servers %}
                 <li>
-                    <a href="#" class="menu-toggle" onclick="toggleSubmenu(event, 'nagios-menu')" role="button" aria-expanded="false"><i class="fas fa-chart-line icon"></i><span>Nagios</span><i class="fas fa-chevron-right arrow"></i></a>
-                    <ul class="submenu" id="nagios-menu">
-                        {% for server in nagios_servers %}
-                        {% if session.get('role') == 'admin' or session.get('permissions', {}).get('nagios_' + server) %}
-                        <li><a href="/nagios/{{ server }}" class="{% if request.path == '/nagios/' + server %}active{% endif %}"><i class="fas fa-angle-right"></i><span>{{ server }}</span></a></li>
-                        <li><a href="{{ url_for('topology.page', server=server) }}" class="{% if request.endpoint == 'topology.page' and request.view_args.server == server %}active{% endif %}"><i class="fas fa-project-diagram"></i><span style="overflow-wrap:anywhere">{{ server }} · Topology</span></a></li>
-                        {% endif %}
-                        {% endfor %}
-                    </ul>
+                    <details class="nagios-directory"{% if directory.active %} open{% endif %}>
+                        <summary class="menu-toggle{% if directory.active %} active{% endif %}" title="Nagios" aria-label="Nagios"><i class="fas fa-chart-line icon" aria-hidden="true"></i><span>Nagios</span><i class="fas fa-chevron-right arrow" aria-hidden="true"></i></summary>
+                        <ul class="nagios-servers" id="nagios-menu">
+                            {% for server in directory.servers %}
+                            {% set mode = visibility.get(server, 'both') %}
+                            {% set native_url = url_for('nagios_proxy.nagios_proxy_root', container_name=server) %}
+                            {% set topology_url = url_for('topology.page', server=server) %}
+                            <li>
+                                {% if mode == 'both' %}
+                                {% set group_active = native_server == server or topology_server == server %}
+                                <details{% if group_active %} open{% endif %}>
+                                    <summary class="menu-toggle{% if group_active %} active{% endif %}" title="{{ server }}"><i class="fas fa-server icon" aria-hidden="true"></i><span class="nagios-server-name">{{ server }}</span><i class="fas fa-chevron-right arrow" aria-hidden="true"></i></summary>
+                                    <ul class="nagios-destinations">
+                                        <li><a href="{{ native_url }}"{% if native_server == server %} class="active" aria-current="page"{% endif %}><i class="fas fa-chart-line" aria-hidden="true"></i><span>Nagios</span></a></li>
+                                        <li><a href="{{ topology_url }}"{% if topology_server == server %} class="active" aria-current="page"{% endif %}><i class="fas fa-project-diagram" aria-hidden="true"></i><span>Topology</span></a></li>
+                                    </ul>
+                                </details>
+                                {% else %}
+                                {% set is_native = mode == 'nagios' %}
+                                {% set is_active = (native_server if is_native else topology_server) == server %}
+                                <a href="{{ native_url if is_native else topology_url }}" title="{{ server }}"{% if is_active %} class="active" aria-current="page"{% endif %}><i class="fas {{ 'fa-chart-line' if is_native else 'fa-project-diagram' }}" aria-hidden="true"></i><span class="nagios-server-name">{{ server }}</span></a>
+                                {% endif %}
+                            </li>
+                            {% endfor %}
+                        </ul>
+                    </details>
                 </li>
                 {% endif %}
                 {% if session.get('role') == 'admin' or session.get('permissions', {}).get('servers') %}
@@ -136,7 +160,7 @@
 
     <div id="toastContainer" class="toast-wrap"></div>
 
-    <script src="/static/js/app.js?v=20261113-noc9"></script>
+    <script src="/static/js/app.js?v=sidebar-visibility-1"></script>
     <!-- Change Password Modal -->
     <div class="modal-password" id="changePasswordModal" role="dialog" aria-label="Ubah Password" aria-hidden="true">
         <div class="modal-password-content">

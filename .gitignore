@@ -31,6 +31,16 @@ env/
 /config/*
 !/config/.gitkeep
 
+/secret_key
+*.sqlite
+*.sqlite3
+*.db
+*.sqlite-*
+*.sqlite3-*
+*.db-wal
+*.db-shm
+*.db-journal
+
 # Process / runtime
 *.pid
 *.pid.lock
@@ -80,5 +90,10 @@ tmp/
 .hermes-tmp.*
 
 # Deprecated local-only files
+/poc/
+/release-artifacts/
+/rehearsal-output/
+/benchmark-output/
 templates/*_old.html
 CHANGE_PASSWORD_FEATURE.md
+ldap-admin.password

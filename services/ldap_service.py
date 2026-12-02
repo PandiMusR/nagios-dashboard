@@ -1,71 +1,73 @@
 from __future__ import annotations
 
-import os
 import logging
-import subprocess
-
-logger = logging.getLogger(__name__)
+import os
+import stat
 from datetime import datetime
 
-from flask import session, request
-from ldap3 import Server, Connection, ALL
+from flask import request, session
+from ldap3 import ALL, Connection, Server
+from ldap3.core.exceptions import LDAPException
 from ldap3.utils.conv import escape_filter_chars
 
-from services.config import LDAP_SERVER, LDAP_BASE_DN, LDAP_ADMIN_DN, LDAP_ADMIN_PASSWORD, CONFIG_DIR, ACTIVITY_LOG_PATH
-from utils.permissions import load_user_permissions, get_default_permissions
+from services.config import ACTIVITY_LOG_PATH, CONFIG_DIR, LDAP_ADMIN_DN, LDAP_BASE_DN, LDAP_SERVER
+from utils.permissions import get_default_permissions, load_user_permissions
+
+logger = logging.getLogger(__name__)
 
 ACTIVITY_LOG_DIR = f'{CONFIG_DIR}/activity_logs'
 
 
+def read_ldap_admin_password() -> str:
+    path = os.environ.get('LDAP_ADMIN_PASSWORD_FILE')
+    if not path or not os.path.isabs(path):
+        raise RuntimeError('LDAP_ADMIN_PASSWORD_FILE must name an absolute private file')
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        with os.fdopen(fd, 'rb') as source:
+            metadata = os.fstat(source.fileno())
+            if (not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != os.geteuid()
+                    or metadata.st_nlink != 1 or stat.S_IMODE(metadata.st_mode) != 0o600):
+                raise ValueError
+            content = source.read(1026).removesuffix(b'\n')
+            if len(content) > 1024:
+                raise ValueError
+            value = content.decode('utf-8')
+            if len(value) < 16 or not value.strip() or any(
+                character in value for character in ('\n', '\r', '\0')
+            ):
+                raise ValueError
+    except (OSError, ValueError):
+        raise RuntimeError(
+            'LDAP administrator credential file must be owned by the service, mode 0600, '
+            'and contain a single nonblank credential of at least 16 characters'
+        ) from None
+    return value
+
+
 def get_ldap_admin_connection() -> Connection:
-    """Return an authenticated LDAP connection using the admin service account."""
-    server = Server(LDAP_SERVER, get_info=ALL)
-    return Connection(server, LDAP_ADMIN_DN, LDAP_ADMIN_PASSWORD, auto_bind=True)
+    """Return an authenticated LDAP connection using the provisioned service credential."""
+    password = read_ldap_admin_password()
+    try:
+        server = Server(LDAP_SERVER, get_info=ALL, connect_timeout=5)
+        return Connection(server, LDAP_ADMIN_DN, password, auto_bind=True, receive_timeout=5)
+    except (LDAPException, OSError, ValueError):
+        raise RuntimeError('LDAP administrator bind failed') from None
 
 
 def check_ldap_server() -> str:
-    """Check the LDAP Docker container status, creating or starting it if needed."""
+    """Check the operator-provisioned LDAP directory before Dashboard starts serving."""
     try:
-        result = subprocess.run(['docker', 'ps', '-a', '--filter', 'name=ldap-server', '--format', '{{.Names}}'],
-                                capture_output=True, text=True, timeout=10)
-
-        if not result.stdout.strip():
-            print("LDAP container not found. Creating LDAP server...")
-            subprocess.run([
-                'docker', 'run', '-d',
-                '--name', 'ldap-server',
-                '--restart', 'always',
-                '-p', '1389:389',
-                '-e', 'LDAP_ORGANISATION=BNET',
-                '-e', 'LDAP_DOMAIN=bnet.id',
-                '-e', 'LDAP_ADMIN_PASSWORD=admin',
-                'osixia/openldap:latest'
-            ], check=True, timeout=120)
-            print("LDAP server created. Waiting for initialization...")
-            import time
-            time.sleep(5)
-            return 'created'
-
-        result = subprocess.run(['docker', 'ps', '--filter', 'name=ldap-server', '--format', '{{.Names}}'],
-                                capture_output=True, text=True, timeout=10)
-
-        if not result.stdout.strip():
-            print("LDAP server is stopped. Starting...")
-            subprocess.run(['docker', 'start', 'ldap-server'], check=True, timeout=30)
-            import time
-            time.sleep(3)
-            return 'started'
-
-        return 'running'
-    except Exception as e:
-        print(f"Error checking LDAP server: {e}")
-        return 'error'
+        connection = get_ldap_admin_connection()
+        connection.unbind()
+    except (RuntimeError, LDAPException, OSError):
+        raise SystemExit('LDAP startup check failed. Verify provisioning and the administrator bind.') from None
+    return 'running'
 
 
 def setup_ldap_structure() -> bool:
     """Create the base LDAP organizational units and groups."""
     try:
-        from ldap3 import MODIFY_ADD
         import time
         time.sleep(2)
 
@@ -88,8 +90,8 @@ def setup_ldap_structure() -> bool:
 
         conn.unbind()
         return True
-    except Exception as e:
-        print(f"Error setting up LDAP structure: {e}")
+    except Exception:
+        logger.error('LDAP directory setup failed')
         return False
 
 
@@ -197,6 +199,6 @@ def ldap_auth(username: str, password: str) -> dict:
             role = 'admin' if is_admin else 'user'
 
         return {'authenticated': True, 'role': role}
-    except Exception as e:
-        print(f"LDAP Auth Error: {e}")
+    except Exception:
+        logger.warning('LDAP authentication failed')
         return {'authenticated': False, 'role': None}

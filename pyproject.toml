@@ -1,11 +1,10 @@
 [tool.ruff]
 line-length = 100
-target-version = "py38"
+target-version = "py312"
 
-[lint]
-select = ["E", "F", "W", "I", "N", "UP"]
-ignore = ["E501"]
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]
 
-[format]
+[tool.ruff.format]
 quote-style = "single"
 indent-style = "space"

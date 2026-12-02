@@ -32,9 +32,11 @@ def get_host_stage(container: str, hostname: str) -> dict | None:
         return None
 
 
-def list_host_stages(stage: str | None = None) -> list[dict]:
+def list_host_stages(
+    stage: str | None = None, *, containers: list[str] | None = None,
+) -> list[dict]:
     try:
-        return list_stage_rows(stage=stage)
+        return list_stage_rows(stage=stage, containers=containers)
     except (OSError, ValueError, sqlite3.Error):
         return []
 

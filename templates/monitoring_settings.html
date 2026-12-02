@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Monitoring Settings{% endblock %}
 {% block extra_css %}
-<link rel="stylesheet" href="/static/css/monitoring_settings.css?v=20261113-noc11">
+<link rel="stylesheet" href="/static/css/monitoring_settings.css?v=sidebar-visibility-1">
 {% endblock %}
 {% block content %}
 <div class="ms-page">
@@ -31,8 +31,43 @@
         <a class="ms-tab" href="#refresh-interval"><i class="fas fa-clock"></i><span>Interval</span></a>
         <a class="ms-tab" href="#categories"><i class="fas fa-folder"></i><span>Categories</span><em>{{ categories|length }}</em></a>
         <a class="ms-tab" href="#server-mappings"><i class="fas fa-sitemap"></i><span>Mappings</span></a>
+        {% if session.get('role') == 'admin' %}
+        <a class="ms-tab" href="#navigation-visibility" aria-label="Navigation Visibility" title="Navigation Visibility"><i class="fas fa-list" aria-hidden="true"></i><span>Navigation Visibility</span></a>
+        {% endif %}
         <a class="ms-tab" href="#alarms"><i class="fas fa-bell"></i><span>Alarms</span></a>
     </nav>
+
+    {% if session.get('role') == 'admin' %}
+    <section class="ms-card" id="navigation-visibility" aria-labelledby="navigation-visibility-title">
+        <div class="ms-card-head">
+            <h2 id="navigation-visibility-title">Navigation Visibility</h2>
+            <p class="ms-sub" id="navigation-visibility-hint">Choose at least one sidebar view per server. Selecting both groups the links under the server name. Access permissions stay the same.</p>
+        </div>
+        {% if navigation_unavailable %}
+        <p class="ms-hint" role="status">Could not load the server list. Reload the page to try again.</p>
+        {% elif navigation_servers %}
+        <form id="navigation-visibility-form" method="POST" action="{{ url_for('monitoring_settings.update_navigation_visibility') }}" aria-describedby="navigation-visibility-hint">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <table class="ms-navigation-table" aria-labelledby="navigation-visibility-title">
+                <thead><tr><th scope="col">Server</th><th scope="col">Show Nagios</th><th scope="col">Show Topology</th></tr></thead>
+                <tbody>
+                    {% for server in navigation_servers %}
+                    {% set mode = navigation_visibility.get(server, 'both') %}
+                    <tr>
+                        <th scope="row"><input type="hidden" name="servers" value="{{ server }}">{{ server }}</th>
+                        <td><input type="checkbox" name="visibility:{{ server }}" value="nagios" aria-label="Show Nagios for {{ server }}"{% if mode != 'topology' %} checked{% endif %}></td>
+                        <td><input type="checkbox" name="visibility:{{ server }}" value="topology" aria-label="Show Topology for {{ server }}"{% if mode != 'nagios' %} checked{% endif %}></td>
+                    </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+            <button type="submit" class="ms-btn ms-btn-primary"><i class="fas fa-save" aria-hidden="true"></i> Save navigation visibility</button>
+        </form>
+        {% else %}
+        <p class="ms-hint">No Nagios servers are configured yet.</p>
+        {% endif %}
+    </section>
+    {% endif %}
 
     <section class="ms-card" id="refresh-interval">
         <div class="ms-card-head">
@@ -388,7 +423,7 @@
     </section>
 </div>
 
-<script src="/static/js/monitoring_settings.js"></script>
+<script defer src="/static/js/monitoring_settings.js?v=sidebar-visibility-1"></script>
 
 <div id="addCategoryModal" class="ms-modal">
     <div class="ms-modal-card">

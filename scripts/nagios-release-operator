@@ -1,0 +1,5 @@
+#!/bin/sh
+set -eu
+umask 077
+exec /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C TERM="${TERM:-dumb}" \
+    /usr/bin/python3 -I -B /usr/local/libexec/nagios-release/operator_entry.py "$@"

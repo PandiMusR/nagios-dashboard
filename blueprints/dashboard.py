@@ -6,8 +6,7 @@ from flask import Blueprint, Response, jsonify, redirect, render_template, sessi
 
 from services.poller_db import (
     container_fetch_error_map,
-    count_hosts_by_container,
-    list_container_health,
+    dashboard_snapshot,
     list_snapshot_containers,
 )
 from services.shared_helpers import get_monitoring_categories, get_nagios_servers
@@ -55,9 +54,8 @@ def dashboard_stats() -> Response | tuple[Response, int]:
             if _can_view_container(name):
                 names.append(name)
 
-        health_map = list_container_health(names)
-        host_counts = count_hosts_by_container(names)
-        error_map = container_fetch_error_map(names)
+        health_map, host_counts = dashboard_snapshot(names)
+        error_map = container_fetch_error_map(names, health_map=health_map)
         errors = list(error_map.values())
 
         servers_stats = []

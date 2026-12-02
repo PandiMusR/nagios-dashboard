@@ -4,6 +4,7 @@ import json
 import os
 import sqlite3
 import threading
+from datetime import datetime, timedelta
 
 _APP_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _CONFIG_DIR = os.path.join(_APP_ROOT, 'config')
@@ -151,16 +152,30 @@ def count_stages(db_path: str | None = None) -> int:
         return int(row['n'] if row else 0)
 
 
-def list_stage_rows(stage: str | None = None, db_path: str | None = None) -> list[dict]:
+def list_stage_rows(
+    stage: str | None = None,
+    db_path: str | None = None,
+    *,
+    containers: list[str] | None = None,
+) -> list[dict]:
+    if containers is not None and not containers:
+        return []
     conn = init_db(db_path)
     sql = (
         'SELECT container, hostname, stage, updated_at, updated_by, note, host_up_since '
         'FROM host_stages'
     )
-    params: tuple = ()
+    filters = []
+    params = []
     if stage:
-        sql += ' WHERE stage = ?'
-        params = (stage,)
+        filters.append('stage = ?')
+        params.append(stage)
+    if containers is not None:
+        placeholders = ','.join('?' * len(containers))
+        filters.append(f'container IN ({placeholders})')
+        params.extend(containers)
+    if filters:
+        sql += ' WHERE ' + ' AND '.join(filters)
     with _lock:
         rows = conn.execute(sql, params).fetchall()
     result = []
@@ -377,3 +392,92 @@ def integrity_ok(db_path: str | None = None) -> bool:
     with _lock:
         row = conn.execute('PRAGMA integrity_check').fetchone()
     return bool(row) and str(row[0]) == 'ok'
+
+
+_RECONCILE_BATCH_SIZE = 128
+
+
+def _is_newer_update(updated_at: str | None, observed_at: datetime) -> bool:
+    try:
+        updated = datetime.fromisoformat(updated_at)
+    except (TypeError, ValueError):
+        return False
+    if updated.tzinfo is not None:
+        return updated.timestamp() > observed_at.timestamp()
+    return updated > observed_at
+
+
+def reconcile_snapshot_stages(
+    container: str,
+    hosts: list[dict],
+    observed_at: datetime,
+    now: datetime,
+    retain_minutes: int,
+    protected_hosts,
+):
+    conn = init_db()
+    now_iso = now.isoformat()
+    watchlist_cutoff = now - timedelta(minutes=retain_minutes)
+    hosts = [host for host in hosts if host['status_code'] in (2, 4, 8)]
+    for offset in range(0, len(hosts), _RECONCILE_BATCH_SIZE):
+        batch = hosts[offset:offset + _RECONCILE_BATCH_SIZE]
+        keys = [host['hostname'] for host in batch]
+        placeholders = ','.join('?' * len(keys))
+        history, deletes, starts, clears, inserts = [], [], [], [], []
+        with _lock, conn:
+            conn.execute('BEGIN IMMEDIATE')
+            protected = protected_hosts()
+            states = {row['hostname']: row for row in conn.execute(
+                f'SELECT hostname, stage, updated_at, host_up_since FROM host_stages '
+                f'WHERE container = ? AND hostname IN ({placeholders})',
+                (container, *keys),
+            )}
+            for host in batch:
+                hostname = host['hostname']
+                if hostname in protected:
+                    continue
+                key = (container, hostname)
+                stage = states.get(hostname)
+                if stage and _is_newer_update(stage['updated_at'], observed_at):
+                    continue
+                if host['status_code'] == 2:
+                    if stage is None:
+                        continue
+                    message = 'Host recovered'
+                    if stage['stage'] == 'watchlist':
+                        if not stage['host_up_since']:
+                            starts.append((now_iso, *key))
+                            history.append((hostname, container, 'watchlist', 'up', 'system (auto-detect)',
+                                            'Host recovered (flapping — watching for 30min)'))
+                            continue
+                        try:
+                            if datetime.fromisoformat(stage['host_up_since']) >= watchlist_cutoff:
+                                continue
+                            message = 'Host recovered (watchlist — 30min flapping window expired)'
+                        except (TypeError, ValueError):
+                            message = 'Host recovered (watchlist — parse error, removed)'
+                    deletes.append(key)
+                    history.append((hostname, container, stage['stage'], 'up', 'system (auto-detect)', message))
+                elif host.get('acknowledged'):
+                    if stage is not None:
+                        deletes.append(key)
+                elif stage is None:
+                    inserts.append((*key, 'new', now_iso, 'system', '', None))
+                    history.append((hostname, container, 'up', 'new', 'system (auto-detect)', 'Host went DOWN'))
+                elif stage['host_up_since']:
+                    clears.append(key)
+                    history.append((hostname, container, 'up', stage['stage'], 'system (auto-detect)',
+                                    'Host went DOWN again (flapping)'))
+
+            conn.executemany('DELETE FROM host_stages WHERE container = ? AND hostname = ?', deletes)
+            conn.executemany('DELETE FROM stage_comments WHERE container = ? AND hostname = ?', deletes)
+            conn.executemany(
+                'UPDATE host_stages SET host_up_since = ? WHERE container = ? AND hostname = ?', starts)
+            conn.executemany(
+                'UPDATE host_stages SET host_up_since = NULL WHERE container = ? AND hostname = ?', clears)
+            conn.executemany(
+                'INSERT INTO host_stages '
+                '(container, hostname, stage, updated_at, updated_by, note, host_up_since) '
+                'VALUES (?, ?, ?, ?, ?, ?, ?)', inserts)
+        if history:
+            yield history

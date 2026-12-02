@@ -1,0 +1,122 @@
+{
+  "artifact_sha256": "191a26225888b42126e04f144f61657a901a1ac43dd15491d6792746de45f42f",
+  "artifact_size": 194560,
+  "baseline": {
+    "artifact_sha256": "97617060d5414e98c624d2133b8a90c55e3aa09ad958c68d295aee743728aa17",
+    "cohort": "topology-adaptive-layout",
+    "commit": "a493460dca8753f5223fa4903da05383c510f0fe",
+    "schema": 6
+  },
+  "cohort": "integrated-scalability",
+  "commit": "6f48bf25ecf3aa1f2476eb87a4369ef9e95297f5",
+  "files": {
+    "blueprints/dashboard.py": {
+      "before": {
+        "sha256": "47eb69e73a327e357776f7b487340dcd7beb4b6919e1e4f8a1b915ff3ef70d5d",
+        "size": 3294
+      },
+      "gid": 0,
+      "mode": 420,
+      "sha256": "f641886bd015a5403f9fa0073cb745213936d1267700cfc708ca3a9e23dbf094",
+      "size": 3240,
+      "uid": 0
+    },
+    "blueprints/monitoring.py": {
+      "before": {
+        "sha256": "04fde1ab48c5d9e4af9eab0b58d01f298a797b7613e141dfcc8e8c3c6f134753",
+        "size": 22138
+      },
+      "gid": 0,
+      "mode": 420,
+      "sha256": "29ce2dc9ab6f312041a86ab2a1f9009fb5ca6138ee47e1255f8cc6e9edcfbc52",
+      "size": 27845,
+      "uid": 0
+    },
+    "services/monitoring_db.py": {
+      "before": null,
+      "gid": 0,
+      "mode": 420,
+      "sha256": "d16c503b8be4e60f4ab9cf359930e280b379fc0f77b0b992f4e8b031fd83e67c",
+      "size": 10044,
+      "uid": 0
+    },
+    "services/nagios_poller.py": {
+      "before": {
+        "sha256": "0107819df64cc44ab6a10249e8604549dc5c3b114582c54391d9ce4bd857a512",
+        "size": 18281
+      },
+      "gid": 0,
+      "mode": 493,
+      "sha256": "7d48b4a20401f45fd8834e738ef9875c31aee633776f0bfd9853555d1b7ad2c9",
+      "size": 16676,
+      "uid": 0
+    },
+    "services/poller_db.py": {
+      "before": {
+        "sha256": "0883468d99de71747563ff924b2e5cd55987bc8fe47bc34daf2b40d49bebe164",
+        "size": 15807
+      },
+      "gid": 0,
+      "mode": 420,
+      "sha256": "17f55f04aeec99097e2ff55fbd0e7d86b4bfaec5e40b8f7fba7df07231c6f29a",
+      "size": 20064,
+      "uid": 0
+    },
+    "services/stage_db.py": {
+      "before": {
+        "sha256": "c6685fdc9bd96a9af7eb6fe4aac1e28dd4b7c16b504ba7cc44c0681774d00c02",
+        "size": 11503
+      },
+      "gid": 0,
+      "mode": 420,
+      "sha256": "3ca69ef73ecae461148153668b5a018100229fc73debe0e67660ed90fd0d85ed",
+      "size": 16189,
+      "uid": 0
+    },
+    "services/stage_history.py": {
+      "before": {
+        "sha256": "f888d25453414205f184a6c817d229583193cabe0b7b438369f76e0ac480b6e6",
+        "size": 6605
+      },
+      "gid": 0,
+      "mode": 420,
+      "sha256": "30cb8b5fd919ea466aba276ed2067aaf8b510ee17c06e23348735bb9965624e4",
+      "size": 6950,
+      "uid": 0
+    },
+    "services/stage_service.py": {
+      "before": {
+        "sha256": "cdc6d52c8b37dab0fa12304efbabf70a4f6c24e17e8d57fd0729fc17cd6f7d6a",
+        "size": 3055
+      },
+      "gid": 0,
+      "mode": 420,
+      "sha256": "ab33073d6c88d9de90451764b6ec1c35cad1a45bc9beaf6c8954b4d74c8e8d83",
+      "size": 3125,
+      "uid": 0
+    },
+    "static/css/monitoring.css": {
+      "before": {
+        "sha256": "29b26b56d006e18ed87b76ad5f1a20fe2ee9884847cf67174a4555ee13d38687",
+        "size": 22345
+      },
+      "gid": 0,
+      "mode": 420,
+      "sha256": "ced4cc253d5965636a07660389e08f35f40f2ccd104dff47c1043e7355f8b6b8",
+      "size": 23322,
+      "uid": 0
+    },
+    "templates/monitoring.html": {
+      "before": {
+        "sha256": "935239b292ce818cd5a37249ec823c1e5a450c15287f3581a7e1d717db995483",
+        "size": 49764
+      },
+      "gid": 0,
+      "mode": 420,
+      "sha256": "f14d578f323d56fd149bd46af2d6051eedeed1f159d5a7a88cc8110d0dba0d7a",
+      "size": 55038,
+      "uid": 0
+    }
+  },
+  "schema": 1
+}
